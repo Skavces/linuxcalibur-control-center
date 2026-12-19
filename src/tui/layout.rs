@@ -2,14 +2,6 @@ use super::hsv::Hsv;
 use crate::model::{Effect, Rgb};
 use ratatui::layout::{Position, Rect};
 
-pub(super) const MENU: [&str; 6] = [
-    "Sistem Modu",
-    "LED Kontrol",
-    "Ofis",
-    "Oyun",
-    "Verim",
-    "Kullanıcı Tanımı",
-];
 pub(super) const HINTS: [&str; 8] = [
     "Enter Uygula",
     "↑↓ Kanal",
@@ -32,7 +24,8 @@ pub(super) enum Hit {
     Tab,
     Level(i8),
     Hex,
-    Disabled,
+    LedControl,
+    Sidebar(usize),
     Apply,
     Navigate(i8),
     Horizontal(i8),
@@ -41,7 +34,8 @@ pub(super) enum Hit {
 }
 
 pub(super) struct Areas {
-    pub menu: [Rect; 6],
+    pub menu: [Rect; crate::presets::MAX + 1],
+    pub led_control: Rect,
     pub tabs: [Rect; 3],
     pub keys: [Rect; 3],
     pub panel: Rect,
@@ -113,7 +107,8 @@ pub(super) fn areas(a: Rect, aspect: f32) -> Option<Areas> {
     });
     let h = 13;
     Some(Areas {
-        menu: std::array::from_fn(|i| Rect::new(a.x, y + 1 + i as u16 * 2, 18, 1)),
+        menu: std::array::from_fn(|i| Rect::new(a.x, y + 5 + i as u16, 18, 1)),
+        led_control: Rect::new(a.x, y + 1, 18, 1),
         tabs: thirds(Rect::new(x, y, w, 3)),
         keys: thirds(Rect::new(x, y + 3 + (panel.height - 6 - h) / 2, w, h)),
         panel,
@@ -215,6 +210,7 @@ impl Areas {
             (self.power, Power),
             (self.all, All),
             (self.hex, Hex),
+            (self.led_control, LedControl),
         ] {
             if inside(&rect) {
                 return Some(action);
@@ -238,7 +234,7 @@ impl Areas {
             return Some(Level(nearest as i8));
         }
         if let Some(i) = self.menu.iter().position(inside) {
-            return (i != 1).then_some(Disabled);
+            return Some(Sidebar(i));
         }
         if let Some(i) = self
             .tabs

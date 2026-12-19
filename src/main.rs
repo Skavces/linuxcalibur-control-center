@@ -1,5 +1,6 @@
 mod acpi;
 mod model;
+mod presets;
 mod protocol;
 mod state;
 mod tui;
@@ -29,11 +30,13 @@ Usage:
   excalibur-tui status
   excalibur-tui led --zone all|kbd|bias|logo|<3-8> --color RRGGBB --level 0-2 --effect N
   excalibur-tui apply
+  excalibur-tui preset list
+  excalibur-tui preset apply <number|name>
   excalibur-tui help
 
 kbd selects all three keyboard zones. N is one of {}.
 EXCALIBUR_FAKE=1 uses the in-memory backend.
-EXCALIBUR_STATE_DIR overrides the LED state directory and is required for the TUI, led and apply in fake mode.",
+EXCALIBUR_STATE_DIR overrides the LED state directory and is required for the TUI, led, apply and preset in fake mode.",
                 Effect::codes()
             )
             .map_err(|error| format!("cannot print help: {error}"))?;
@@ -53,6 +56,35 @@ EXCALIBUR_STATE_DIR overrides the LED state directory and is required for the TU
             transport.set_led(settings)?;
             State::open(&directory, true)
                 .and_then(|state| state.save_led(settings))
+                .map_err(|error| format!("LED settings applied but {error}"))?;
+        }
+        ["preset", "list"] => {
+            let presets = presets::Presets::load(&state_dir()?)?;
+            for (i, p) in presets.0.iter().enumerate() {
+                let [l, m, r] = p.keyboard.colors;
+                let (_, effect) = Effect::active()
+                    .iter()
+                    .find(|(code, _)| *code == p.keyboard.effect)
+                    .expect("validated preset");
+                writeln!(
+                    output,
+                    "{}. {}  {effect}  {l} {m} {r}  {}/2",
+                    i + 1,
+                    p.name,
+                    p.keyboard.level
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        ["preset", "apply", selector] => {
+            let directory = state_dir()?;
+            let presets = presets::Presets::load(&directory)?;
+            let preset = presets
+                .find(selector)
+                .ok_or_else(|| format!("Tanım bulunamadı: {selector}"))?;
+            write_keyboard(transport, preset.keyboard)?;
+            State::open(&directory, true)
+                .and_then(|state| state.save(Saved::Keyboard(preset.keyboard)))
                 .map_err(|error| format!("LED settings applied but {error}"))?;
         }
         ["apply"] => {
@@ -273,7 +305,12 @@ mod tests {
     fn fake_cli_requires_state_directory_for_led_and_apply() {
         let mut fake = Fake::default();
         let mut output = Vec::new();
-        for args in [LED_ARGS, &["apply"]] {
+        for args in [
+            LED_ARGS,
+            &["apply"],
+            &["preset", "list"],
+            &["preset", "apply", "1"],
+        ] {
             for override_dir in [None, Some("".into())] {
                 let error = run(args, &mut fake, &mut output, || {
                     state::directory(true, override_dir)
@@ -315,5 +352,69 @@ mod tests {
     #[test]
     fn manifest_declares_file_lock_minimum_rust_version() {
         assert_eq!(env!("CARGO_PKG_RUST_VERSION"), "1.89");
+    }
+
+    #[test]
+    fn cli_presets_list_apply_and_replay() {
+        let temp = TempDir::new();
+        let dir = || Ok(temp.0.join("nested"));
+        let mut out = Vec::new();
+        let mut fake = Fake::default();
+        run(&["preset", "list"], &mut fake, &mut out, dir).unwrap();
+        let list = String::from_utf8(out).unwrap();
+        assert!(list.contains("1. Tanım 1  Statik  FF0000 00FF00 0000FF"));
+        assert!(list.contains("3. Tanım 3  Nefes  8000FF 8000FF 8000FF"));
+        assert!(!dir().unwrap().exists());
+        assert!(fake.writes().is_empty());
+        for (selector, packed) in [
+            ("1", [0x12ff0000u32, 0x1200ff00, 0x120000ff]),
+            ("TANIM 3", [0x328000ff; 3]),
+        ] {
+            let mut fake = Fake::default();
+            run(
+                &["preset", "apply", selector],
+                &mut fake,
+                &mut Vec::new(),
+                dir,
+            )
+            .unwrap();
+            let expected = [5, 4, 3]
+                .into_iter()
+                .zip(packed)
+                .map(|(zone, color)| {
+                    let mut frame = [0; 32];
+                    frame[..5].copy_from_slice(&[0, 0xfb, 0, 1, zone]);
+                    frame[8..12].copy_from_slice(&color.to_le_bytes());
+                    frame
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(fake.writes(), expected);
+            let mut replay = Fake::default();
+            run(&["apply"], &mut replay, &mut Vec::new(), dir).unwrap();
+            assert_eq!(replay.writes(), expected);
+            assert!(!dir().unwrap().join("presets").exists());
+        }
+    }
+
+    #[test]
+    fn cli_invalid_presets_never_write() {
+        let temp = TempDir::new();
+        let mut fake = Fake::default();
+        for selector in ["0", "4", "yok", "1"] {
+            if selector == "1" {
+                std::fs::write(temp.0.join("presets"), "presets-v1\nbroken").unwrap();
+            }
+            assert!(
+                run(
+                    &["preset", "apply", selector],
+                    &mut fake,
+                    &mut Vec::new(),
+                    || Ok(temp.0.clone())
+                )
+                .is_err()
+            );
+            assert!(fake.writes().is_empty());
+            assert!(!temp.0.join("state").exists());
+        }
     }
 }

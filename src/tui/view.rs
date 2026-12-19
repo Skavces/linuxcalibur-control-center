@@ -64,23 +64,57 @@ pub(super) fn draw(f: &mut Frame, e: &Editor, status: &Result<Status, String>, a
         Block::default().bg(PANEL),
         Rect::new(a.x, l.panel.y, l.menu[0].width, l.panel.height),
     );
-    for (i, r) in l.menu.iter().enumerate() {
-        let line = if i == 1 {
-            Line::from("▌ LED Kontrol")
-                .fg(ORANGE)
-                .bg(Color::Rgb(54, 37, 25))
-                .bold()
+    let sidebar = Rect {
+        y: l.panel.y,
+        ..l.menu[0]
+    };
+    let led_control = Line::from("▌ LED Kontrol").bold();
+    let led_control = if e.focus == super::SIDEBAR && e.cursor == super::LED_CONTROL {
+        led_control.fg(FOCUS).bg(EDGE)
+    } else {
+        led_control.fg(ORANGE).bg(Color::Rgb(54, 37, 25))
+    };
+    f.render_widget(led_control, l.led_control);
+    f.render_widget(Line::from("  TANIMLAR").fg(MUTED).bold(), row(sidebar, 3));
+    for (i, r) in l.menu.iter().take(e.presets.0.len() + 1).enumerate() {
+        let focused = e.focus == super::SIDEBAR && e.cursor == i;
+        let active = e.active == Some(i);
+        let label = if let Some(p) = e.presets.0.get(i) {
+            let mark = if active { "●" } else { " " };
+            if let Some(input) = e.rename.as_ref().filter(|_| focused) {
+                format!("{mark} {input}_")
+            } else {
+                let dirty = if active && p.keyboard != e.preset_keyboard() {
+                    "*"
+                } else {
+                    ""
+                };
+                format!("{mark}{dirty} {}", p.name)
+            }
         } else {
-            Line::from(format!("  {}", MENU[i])).fg(DIM)
+            "  + Tanım ekle".into()
         };
+        let mut line = Line::from(label).fg(if active { ORANGE } else { TEXT });
+        if focused {
+            line = line.fg(FOCUS).bg(EDGE).bold();
+        }
         f.render_widget(line, *r);
+    }
+    for (i, label) in ["  1–9 Uygula", "  s Kaydet", "  n Adlandır", "  d Sil"]
+        .into_iter()
+        .enumerate()
+    {
+        f.render_widget(
+            Line::from(label).fg(MUTED),
+            row(sidebar, l.panel.height - 5 + i as u16),
+        );
     }
     keyboard(f, e, &l);
     controls(f, e, &l);
     let ink = match e.notice {
         Notice::Info => TEXT,
         Notice::Error => Color::LightRed,
-        Notice::Soon => Color::Yellow,
+        Notice::Warning => Color::Yellow,
     };
     f.render_widget(
         Paragraph::new(e.message.as_str())
@@ -90,9 +124,26 @@ pub(super) fn draw(f: &mut Frame, e: &Editor, status: &Result<Status, String>, a
             .wrap(Wrap { trim: true }),
         l.message,
     );
+    if e.focus == super::SIDEBAR
+        && e.rename.is_none()
+        && let Some(p) = e.presets.0.get(e.cursor)
+        && Line::from(p.name.as_str()).width() + 3 > sidebar.width as usize
+    {
+        f.render_widget(
+            Line::from(p.name.as_str()).centered().fg(FOCUS),
+            row(a, a.height - 2),
+        );
+    }
     let footer = row(a, a.height - 1);
     f.render_widget(Block::default().bg(PANEL), footer);
-    if e.hex.is_some() {
+    if let Some(name) = &e.rename {
+        f.render_widget(
+            Line::from(format!("Yeni ad · {name}_    Enter onayla   Esc iptal"))
+                .centered()
+                .fg(TEXT),
+            footer,
+        );
+    } else if e.hex.is_some() {
         f.render_widget(
             Line::from("RRGGBB   Enter onayla   Esc iptal   Backspace sil")
                 .centered()
@@ -102,6 +153,15 @@ pub(super) fn draw(f: &mut Frame, e: &Editor, status: &Result<Status, String>, a
     } else {
         let mut labels = HINTS;
         match e.focus {
+            super::SIDEBAR => {
+                labels[0] = "Uygula";
+                labels[1] = "↑↓ Tanım";
+                labels[2] = match e.cursor {
+                    super::LED_CONTROL => "",
+                    i if i == e.presets.0.len() => "Enter Ekle",
+                    _ => "Enter Seç",
+                };
+            }
             3 => {
                 labels[1] = "↑↓ Efekt";
                 labels[2] = "←→ Efekt";

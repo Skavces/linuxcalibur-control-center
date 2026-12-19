@@ -27,10 +27,12 @@ fn key(code: KeyCode) -> KeyEvent {
 #[test]
 fn focus_and_exit() {
     let mut e = Editor::default();
-    for focus in [1, 2, 3, 4, 0] {
+    for focus in [1, 2, 3, 4, SIDEBAR, 0] {
         e.key(key(Tab));
         assert_eq!(e.focus, focus);
     }
+    e.key(key(BackTab));
+    assert_eq!(e.focus, SIDEBAR);
     e.key(key(BackTab));
     assert_eq!(e.focus, 4);
     e.key(KeyEvent::new(Tab, KeyModifiers::SHIFT));
@@ -95,6 +97,8 @@ fn hex_validation_cancel_and_copy() {
 #[test]
 fn brightness_clamps_and_effects_wrap_in_both_directions() {
     let mut e = Editor::default();
+    e.key(key(BackTab));
+    assert_eq!(e.focus, SIDEBAR);
     e.key(key(BackTab));
     assert_eq!(e.focus, 4);
     for (code, expected) in [(Left, 0), (Right, 2)] {
@@ -318,6 +322,12 @@ fn legacy_state_survives_partial_write() {
     assert_eq!(e.message, format!("Yazma hatası · {expected}"));
     assert_eq!(fs::read_to_string(&path).unwrap(), old);
 
+    e.press(key(Char('3')), &mut transport, &dir.0);
+    assert_eq!(e.message, format!("Yazma hatası · {expected}"));
+    assert_eq!(e.active, None);
+    assert_eq!(e.keyboard, e.applied);
+    assert_eq!(fs::read_to_string(&path).unwrap(), old);
+
     State::open(&dir.0, false)
         .unwrap()
         .save(Saved::Keyboard(saved))
@@ -472,10 +482,14 @@ fn pointer_controls_and_footer() {
     let mut e = Editor::default();
     let mut f = Fake::default();
     let d = TempDir::new();
-    for i in [0, 2, 3, 4, 5] {
+    for i in [0, 2, 1] {
         click(&mut e, &mut f, &d, l.menu[i]);
-        assert_eq!(e.message, "Yakında");
+        assert_eq!(e.active, Some(i));
+        assert_eq!(e.keyboard, e.presets.0[i].keyboard);
+        assert!(e.drag.is_none());
     }
+    assert_eq!(zones(&f), [5, 4, 3].repeat(3));
+    let mut f = Fake::default();
     click(&mut e, &mut f, &d, l.tabs[2]);
     assert_eq!(e.zone, 2);
     click(&mut e, &mut f, &d, l.keys[1]);
@@ -788,7 +802,8 @@ fn compact_screen_keeps_focus_messages_and_hex_visible() {
     }
     e.toggle();
     e.click(&screen(), Hit::All);
-    e.click(&screen(), Hit::Disabled);
+    e.active = Some(0);
+    e.press(key(Char('d')), &mut Fake::default(), &TempDir::new().0);
     e.key(key(Char('x')));
     terminal
         .draw(|f| view::draw(f, &e, &Fake::default().status(), 2.))
@@ -800,7 +815,10 @@ fn compact_screen_keeps_focus_messages_and_hex_visible() {
         "[x] Hepsini seç",
         "EFEKT · Kapalı",
         "#______",
-        "Yakında",
+        "TANIMLAR",
+        "● Tanım 1",
+        "+ Tanım ekle",
+        "\"Tanım 1\" silinsin mi? Tekrar Del/d",
         "RRGGBB   Enter",
         "Enter onayla",
     ] {
@@ -1048,4 +1066,302 @@ fn wheel_cells_round_trip_through_the_rendered_colors() {
             assert_eq!(terminal.backend().buffer()[center].symbol(), "○");
         }
     }
+}
+
+fn rendered(editor: &Editor) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal
+        .draw(|frame| view::draw(frame, editor, &Fake::default().status(), 2.))
+        .unwrap();
+    terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect()
+}
+
+#[test]
+fn preset_shortcuts_sidebar_and_power() {
+    let d = TempDir::new();
+    let mut e = Editor::load(&d.0);
+    let mut f = Fake::default();
+    assert_eq!(e.active, None);
+    e.press(key(BackTab), &mut f, &d.0);
+    e.press(key(Down), &mut f, &d.0);
+    assert!(f.writes().is_empty());
+    e.press(key(Enter), &mut f, &d.0);
+    assert_eq!(e.active, Some(1));
+    e.press(key(Up), &mut f, &d.0);
+    assert_eq!(e.cursor, 0);
+    e.all = true;
+    e.press(key(Char(' ')), &mut f, &d.0);
+    assert!(e.keyboard.effect.is_off());
+    e.press(key(Char('1')), &mut f, &d.0);
+    assert!(e.all);
+    assert_eq!(e.keyboard, Keyboard::default());
+    assert_eq!(zones(&f), [5, 4, 3].repeat(3));
+    assert!(!d.0.join("presets").exists());
+    for i in 3..9 {
+        click(&mut e, &mut f, &d, screen().menu[i]);
+    }
+    for c in '1'..='9' {
+        e.press(key(Char(c)), &mut f, &d.0);
+        let i = c as usize - '1' as usize;
+        assert_eq!(e.active, Some(i));
+        assert_eq!(e.keyboard, e.presets.0[i].keyboard);
+    }
+    assert_eq!(zones(&f), [5, 4, 3].repeat(12));
+    let reopened = Editor::load(&d.0);
+    assert_eq!(reopened.active, None);
+    assert_eq!(reopened.keyboard, e.keyboard);
+}
+
+#[test]
+fn preset_delete_reuse_save_and_rename() {
+    let d = TempDir::new();
+    let mut e = Editor::load(&d.0);
+    let mut f = Fake::default();
+    e.press(key(Char('1')), &mut f, &d.0);
+    e.press(key(Char('d')), &mut f, &d.0);
+    assert_eq!(e.message, "\"Tanım 1\" silinsin mi? Tekrar Del/d");
+    assert!(!d.0.join("presets").exists());
+    e.pending_delete = Some((0, Instant::now() - Duration::from_secs(1)));
+    e.press(key(Delete), &mut f, &d.0);
+    assert_eq!(e.active, Some(0));
+    e.press(key(Char('d')), &mut f, &d.0);
+    assert_eq!(e.active, None);
+    assert_eq!(Presets::load(&d.0).unwrap().0.len(), 2);
+    click(&mut e, &mut f, &d, screen().menu[2]);
+    assert_eq!(e.active, Some(2));
+    assert_eq!(e.presets.0[2].name, "Tanım 1");
+    click(&mut e, &mut f, &d, screen().effects[1]);
+    assert!(rendered(&e).contains("●* Tanım 1"));
+    e.press(key(Char('s')), &mut f, &d.0);
+    assert!(rendered(&e).contains("● Tanım 1"));
+    assert_eq!(Presets::load(&d.0).unwrap().0[2].keyboard, e.keyboard);
+    let count = f.writes().len();
+    for input in ["x123456789q", "n123456789q"] {
+        for c in input.chars() {
+            assert!(!e.press(key(Char(c)), &mut f, &d.0));
+        }
+        assert!(!e.press(key(Esc), &mut f, &d.0));
+    }
+    for name in ["", "a|b", "TANIM 2", "q9"] {
+        e.press(key(Char('n')), &mut f, &d.0);
+        for c in name.chars() {
+            assert!(!e.press(key(Char(c)), &mut f, &d.0));
+        }
+        e.press(key(Enter), &mut f, &d.0);
+        if name != "q9" {
+            assert!(e.rename.is_some());
+            assert!(matches!(e.notice, Notice::Error));
+            assert_eq!(e.presets.0[2].name, "Tanım 1");
+            e.press(key(Esc), &mut f, &d.0);
+        }
+    }
+    assert_eq!(f.writes().len(), count);
+    assert_eq!(Presets::load(&d.0).unwrap().0[2].name, "q9");
+}
+
+#[test]
+fn preset_actions_follow_sidebar_cursor_and_keep_the_active_preset() {
+    let d = TempDir::new();
+    let mut e = Editor::load(&d.0);
+    let mut f = Fake::default();
+    e.press(key(Char('3')), &mut f, &d.0);
+    e.press(key(BackTab), &mut f, &d.0);
+    e.press(key(Up), &mut f, &d.0);
+
+    let active = e.presets.0[2].clone();
+    e.keyboard.colors[0] = "123456".parse().unwrap();
+    e.press(key(Char('s')), &mut f, &d.0);
+    assert_eq!(e.presets.0[1].keyboard, e.keyboard);
+    assert_eq!(e.presets.0[2], active);
+    e.press(key(Char('n')), &mut f, &d.0);
+    for c in "Gece".chars() {
+        e.press(key(Char(c)), &mut f, &d.0);
+    }
+    e.press(key(Enter), &mut f, &d.0);
+    assert_eq!(e.presets.0[1].name, "Gece");
+
+    e.press(key(Char('d')), &mut f, &d.0);
+    assert_eq!(e.message, "\"Gece\" silinsin mi? Tekrar Del/d");
+    e.press(key(Up), &mut f, &d.0);
+    assert!(e.pending_delete.is_none());
+    assert!(e.message.is_empty());
+    e.press(key(Char('d')), &mut f, &d.0);
+    assert_eq!(e.message, "\"Tanım 1\" silinsin mi? Tekrar Del/d");
+    e.press(key(Down), &mut f, &d.0);
+    e.press(key(Char('d')), &mut f, &d.0);
+    assert_eq!(e.presets.0.len(), 3);
+    e.press(key(Char('d')), &mut f, &d.0);
+    let persisted = Presets::load(&d.0).unwrap();
+    assert_eq!(persisted.0.len(), 2);
+    assert_eq!(persisted.0[0].name, "Tanım 1");
+    assert_eq!(e.active, Some(1));
+    assert_eq!(persisted.0[1], active);
+}
+
+#[test]
+fn preset_actions_fall_back_to_active_off_preset_rows() {
+    let d = TempDir::new();
+    let mut e = Editor::load(&d.0);
+    let mut f = Fake::default();
+    e.press(key(Char('2')), &mut f, &d.0);
+    e.press(key(BackTab), &mut f, &d.0);
+    e.press(key(Down), &mut f, &d.0);
+    e.press(key(Down), &mut f, &d.0);
+    assert_eq!(e.cursor, e.presets.0.len());
+    e.press(key(Char('d')), &mut f, &d.0);
+    assert_eq!(e.message, "\"Tanım 2\" silinsin mi? Tekrar Del/d");
+    e.press(key(Char('3')), &mut f, &d.0);
+    click(&mut e, &mut f, &d, screen().led_control);
+    assert_eq!(e.cursor, LED_CONTROL);
+    e.press(key(Delete), &mut f, &d.0);
+    assert_eq!(e.message, "\"Tanım 3\" silinsin mi? Tekrar Del/d");
+    assert_eq!(e.presets.0.len(), 3);
+}
+
+#[test]
+fn footer_apply_uses_working_settings_with_sidebar_focused() {
+    let d = TempDir::new();
+    let mut e = Editor::load(&d.0);
+    let mut f = Fake::default();
+    let l = screen();
+    e.press(key(Char('2')), &mut f, &d.0);
+    e.press(key(BackTab), &mut f, &d.0);
+    e.press(key(Down), &mut f, &d.0);
+    e.press(key(Down), &mut f, &d.0);
+    assert_eq!(e.cursor, e.presets.0.len());
+    let mut working = e.keyboard;
+    working.colors[0] = "AB1234".parse().unwrap();
+    e.keyboard = working;
+    let writes_before = f.writes().len();
+    click(&mut e, &mut f, &d, l.hints[0]);
+    assert_eq!(e.presets, Presets::default());
+    assert!(!d.0.join("presets").exists());
+    assert_eq!(e.active, Some(1));
+    assert_eq!(State::keyboard(&d.0).unwrap(), working);
+    assert_eq!(&zones(&f)[writes_before..], &[5]);
+
+    e.press(key(Up), &mut f, &d.0);
+    click(&mut e, &mut f, &d, l.hints[0]);
+    assert_eq!(e.keyboard, working);
+    assert_eq!(e.active, Some(1));
+    click(&mut e, &mut f, &d, l.menu[2]);
+    assert_eq!(e.active, Some(2));
+    assert_eq!(e.keyboard, e.presets.0[2].keyboard);
+}
+
+#[test]
+fn damaged_presets_warn_and_keep_saved_led() {
+    let d = TempDir::new();
+    let keyboard = Presets::default().0[2].keyboard;
+    State::open(&d.0, true)
+        .unwrap()
+        .save(Saved::Keyboard(keyboard))
+        .unwrap();
+    fs::write(
+        d.0.join("presets"),
+        "presets-v1\nx|123456|123456|123456|0|0",
+    )
+    .unwrap();
+    let e = Editor::load(&d.0);
+    assert!(matches!(e.notice, Notice::Warning));
+    assert!(e.message.contains("örnekler"));
+    assert_eq!(e.keyboard, keyboard);
+    assert_eq!(e.presets, Presets::default());
+    assert!(Presets::load(&d.0).is_err());
+}
+
+#[test]
+fn first_preset_edit_backs_up_raw_bytes_and_preserves_earlier_backups() {
+    for occupied in [false, true] {
+        let d = TempDir::new();
+        let original = b"presets-v1\n\xff";
+        fs::write(d.0.join("presets"), original).unwrap();
+        if occupied {
+            fs::write(d.0.join("presets.bad"), b"older backup").unwrap();
+        }
+        let mut e = Editor::load(&d.0);
+        let mut f = Fake::default();
+        let l = screen();
+        assert_eq!(e.presets, Presets::default());
+        click(&mut e, &mut f, &d, l.menu[3]);
+        let backup = if occupied {
+            "presets.bad.1"
+        } else {
+            "presets.bad"
+        };
+        assert_eq!(fs::read(d.0.join(backup)).unwrap(), original);
+        assert!(
+            e.message
+                .contains(&format!("Bozuk tanım dosyası {backup} olarak yedeklendi"))
+        );
+        assert_eq!(Presets::load(&d.0).unwrap().0.len(), 4);
+        click(&mut e, &mut f, &d, l.menu[4]);
+        assert_eq!(Presets::load(&d.0).unwrap().0.len(), 5);
+        assert!(!d.0.join("presets.bad.2").exists());
+        if occupied {
+            assert_eq!(fs::read(d.0.join("presets.bad")).unwrap(), b"older backup");
+        } else {
+            assert!(!d.0.join("presets.bad.1").exists());
+        }
+    }
+}
+
+#[test]
+fn a_corrupt_preset_file_missing_before_backup_blocks_writes() {
+    let d = TempDir::new();
+    let path = d.0.join("presets");
+    fs::write(&path, b"broken").unwrap();
+    let mut e = Editor::load(&d.0);
+    fs::rename(&path, d.0.join("original")).unwrap();
+    click(&mut e, &mut Fake::default(), &d, screen().menu[3]);
+    assert!(matches!(e.notice, Notice::Error));
+    assert!(e.message.contains("yedeklenemedi"));
+    assert!(!path.exists());
+    assert!(!d.0.join("presets.bad").exists());
+    assert_eq!(e.presets, Presets::default());
+}
+
+#[test]
+fn adding_while_off_preserves_power_and_limit() {
+    let d = TempDir::new();
+    let mut e = Editor::load(&d.0);
+    let mut f = Fake::default();
+    assert!(matches!(e.notice, Notice::Warning));
+    e.press(key(Char('3')), &mut f, &d.0);
+    let on = e.keyboard;
+    e.press(key(Char(' ')), &mut f, &d.0);
+    for i in 3..12 {
+        click(&mut e, &mut f, &d, screen().menu[i]);
+        assert_eq!(e.presets.0[i].keyboard, on);
+        assert_eq!(e.active, Some(i));
+    }
+    assert!(rendered(&e).contains("● Tanım 12"));
+    click(&mut e, &mut f, &d, screen().menu[12]);
+    assert!(e.message.contains("12"));
+    assert_eq!(e.active, Some(11));
+    assert!(e.keyboard.effect.is_off());
+    assert_eq!(zones(&f), [5, 4, 3].repeat(2));
+    assert_eq!(e.presets, Presets::load(&d.0).unwrap());
+}
+
+#[test]
+fn failed_preset_save_keeps_the_editor_list() {
+    let d = TempDir::new();
+    let mut f = Fake::default();
+    fs::create_dir(d.0.join("presets")).unwrap();
+    let mut e = Editor::load(&d.0);
+    click(&mut e, &mut f, &d, screen().menu[3]);
+    assert!(matches!(e.notice, Notice::Error));
+    assert!(e.message.contains("yedeklenemedi"));
+    assert!(d.0.join("presets").is_dir());
+    assert_eq!(e.presets, Presets::default());
+    assert_eq!(e.active, None);
+    assert_eq!(fs::read_dir(&d.0).unwrap().count(), 1);
+    assert!(f.writes().is_empty());
 }

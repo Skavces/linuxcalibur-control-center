@@ -126,43 +126,55 @@ impl State {
     }
 
     pub fn save(&self, settings: Saved) -> Result<(), String> {
+        self.replace("state", |file| {
+            match settings {
+                Saved::Keyboard(Keyboard {
+                    colors: [left, middle, right],
+                    level,
+                    effect,
+                }) => writeln!(
+                    file,
+                    "keyboard-v1\n{left}\n{middle}\n{right}\n{level}\n{effect}"
+                )?,
+                Saved::Single(settings) => write!(
+                    file,
+                    "zone={}\ncolor={}\nlevel={}\neffect={}\n",
+                    settings.zone, settings.color, settings.level, settings.effect
+                )?,
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn replace(
+        &self,
+        name: &str,
+        write_contents: impl FnOnce(&mut File) -> io::Result<()>,
+    ) -> Result<(), String> {
+        let path = self.path.with_file_name(name);
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
         let temp = self
             .path
-            .with_file_name(format!(".state.{}.{nonce}.tmp", process::id()));
+            .with_file_name(format!(".{name}.{}.{nonce}.tmp", process::id()));
         let save = || {
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&temp)?;
             let result = (|| {
-                match settings {
-                    Saved::Keyboard(Keyboard {
-                        colors: [left, middle, right],
-                        level,
-                        effect,
-                    }) => writeln!(
-                        file,
-                        "keyboard-v1\n{left}\n{middle}\n{right}\n{level}\n{effect}"
-                    )?,
-                    Saved::Single(settings) => write!(
-                        file,
-                        "zone={}\ncolor={}\nlevel={}\neffect={}\n",
-                        settings.zone, settings.color, settings.level, settings.effect
-                    )?,
-                }
+                write_contents(&mut file)?;
                 file.sync_all()?;
-                fs::rename(&temp, &self.path)
+                fs::rename(&temp, &path)
             })();
             if result.is_err() {
                 let _ = fs::remove_file(&temp);
             }
             result
         };
-        save().map_err(|error| format!("cannot save {}: {error}", self.path.display()))
+        save().map_err(|error| format!("cannot save {}: {error}", path.display()))
     }
 }
 

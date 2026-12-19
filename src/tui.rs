@@ -11,6 +11,7 @@ use layout::{Areas, Hit};
 use crate::{
     acpi::Transport,
     model::Keyboard,
+    presets::{Preset, Presets},
     state::{Saved, State},
     write_zones,
 };
@@ -31,19 +32,38 @@ enum Action {
     Edit,
     Apply,
     Reset,
+    Select(usize),
+    Change(Change),
     Quit,
 }
+
+#[derive(Debug, PartialEq, Eq)]
+enum Change {
+    Add,
+    Save,
+    Rename,
+    Delete,
+}
+
+const SIDEBAR: usize = 5;
+const LED_CONTROL: usize = crate::presets::MAX + 1;
 
 #[derive(Default)]
 enum Notice {
     #[default]
     Info,
     Error,
-    Soon,
+    Warning,
 }
 
 #[derive(Default)]
 struct Editor {
+    presets: Presets,
+    damaged_presets: bool,
+    active: Option<usize>,
+    cursor: usize,
+    rename: Option<String>,
+    pending_delete: Option<(usize, Instant)>,
     applied: Keyboard,
     previous: Option<(Effect, Level)>,
     zone: usize,
@@ -71,7 +91,7 @@ impl Editor {
     }
 
     fn load(directory: &Path) -> Self {
-        match State::keyboard(directory) {
+        let mut editor = match State::keyboard(directory) {
             Ok(keyboard) => Self {
                 hsv: Hsv::from_rgb(keyboard.colors[0], 0.),
                 applied: keyboard,
@@ -86,7 +106,114 @@ impl Editor {
                 );
                 editor
             }
+        };
+        match Presets::read(directory) {
+            Ok(Some(presets)) => editor.presets = presets,
+            Ok(None) if editor.message.is_empty() => editor.notify(
+                Notice::Warning,
+                "Tanım dosyası bulunamadı, örnekler yüklendi",
+            ),
+            Ok(None) => {}
+            Err(error) => {
+                editor.damaged_presets = true;
+                editor.notify(
+                    Notice::Warning,
+                    format!("Tanımlar okunamadı, örnekler yüklendi · {error}"),
+                );
+            }
         }
+        editor
+    }
+
+    fn sidebar_action(&self, i: usize) -> Action {
+        match i {
+            LED_CONTROL => Action::Edit,
+            i if i == self.presets.0.len() => Action::Change(Change::Add),
+            i => Action::Select(i),
+        }
+    }
+
+    fn edit_target(&self) -> Option<usize> {
+        if self.focus == SIDEBAR && self.cursor < self.presets.0.len() {
+            Some(self.cursor)
+        } else {
+            self.active
+        }
+    }
+
+    fn preset_keyboard(&self) -> Keyboard {
+        let mut keyboard = self.keyboard;
+        // Power is transient. A preset stores the settings restored on power-up.
+        if keyboard.effect.is_off() {
+            let default = Keyboard::default();
+            (keyboard.effect, keyboard.level) =
+                self.previous.unwrap_or((default.effect, default.level));
+        }
+        keyboard
+    }
+
+    fn change(&mut self, change: Change, directory: &Path) -> Result<(), String> {
+        let mut presets = self.presets.clone();
+        let mut active = self.active;
+        let mut cursor = self.cursor;
+        let selected = || self.edit_target().ok_or("Önce bir tanım seçin");
+        let message = match change {
+            Change::Add => {
+                let name = presets.next_name();
+                active = Some(presets.0.len());
+                cursor = presets.0.len();
+                presets.0.push(Preset {
+                    name: name.clone(),
+                    keyboard: self.preset_keyboard(),
+                });
+                format!("{name} eklendi")
+            }
+            Change::Save => {
+                let preset = &mut presets.0[selected()?];
+                preset.keyboard = self.preset_keyboard();
+                format!("{} kaydedildi", preset.name)
+            }
+            Change::Rename => {
+                presets.0[selected()?].name = self.rename.clone().ok_or("Ad girin")?;
+                "Tanım yeniden adlandırıldı".into()
+            }
+            Change::Delete => {
+                let i = selected()?;
+                let now = Instant::now();
+                if !self
+                    .pending_delete
+                    .take()
+                    .is_some_and(|(target, end)| target == i && now <= end)
+                {
+                    let end = now + Duration::from_secs(3);
+                    self.notify(
+                        Notice::Warning,
+                        format!("\"{}\" silinsin mi? Tekrar Del/d", presets.0[i].name),
+                    );
+                    self.pending_delete = Some((i, end));
+                    self.message_until = Some(end);
+                    return Ok(());
+                }
+                active = active
+                    .filter(|&active| active != i)
+                    .map(|active| if active > i { active - 1 } else { active });
+                if cursor > i && cursor != LED_CONTROL {
+                    cursor -= 1;
+                }
+                format!("{} silindi", presets.0.remove(i).name)
+            }
+        };
+        let backup = presets.save(directory, self.damaged_presets)?;
+        self.presets = presets;
+        self.damaged_presets = false;
+        self.active = active;
+        self.cursor = cursor;
+        self.rename = None;
+        match backup {
+            Some(backup) => self.notify(Notice::Warning, format!("{backup} · {message}")),
+            None => self.notify(Notice::Info, message),
+        }
+        Ok(())
     }
 
     fn key(&mut self, key: KeyEvent) -> Action {
@@ -101,6 +228,18 @@ impl Editor {
             return Action::Edit;
         }
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        if let Some(input) = &mut self.rename {
+            match key.code {
+                Esc => self.rename = None,
+                Enter => return Action::Change(Change::Rename),
+                Backspace => {
+                    input.pop();
+                }
+                Char(c) if input.chars().count() < 21 => input.push(c),
+                _ => {}
+            }
+            return Action::Edit;
+        }
         if let Some(input) = &mut self.hex {
             match key.code {
                 Esc => {
@@ -142,9 +281,44 @@ impl Editor {
         match key.code {
             Esc | Char('q') => return Action::Quit,
             Char('a') if !shift => return Action::Apply,
+            Char(c @ '1'..='9') => return Action::Select(c as usize - '1' as usize),
+            Char('s') => return Action::Change(Change::Save),
+            Char('n') => {
+                if let Some(i) = self.edit_target() {
+                    self.cursor = i;
+                    self.focus = SIDEBAR;
+                    self.rename = Some(String::new());
+                } else {
+                    self.notify(Notice::Error, "Önce bir tanım seçin");
+                }
+            }
+            Delete | Char('d') if key.kind == KeyEventKind::Press => {
+                return Action::Change(Change::Delete);
+            }
+            Enter if self.focus == SIDEBAR => return self.sidebar_action(self.cursor),
             Enter => return Action::Apply,
+            Up | Down if self.focus == SIDEBAR => {
+                let led = self.presets.0.len() as i8 + 1;
+                let current = if self.cursor == LED_CONTROL {
+                    led
+                } else {
+                    self.cursor as i8
+                };
+                let next = (current + delta).rem_euclid(led + 1);
+                self.cursor = if next == led {
+                    LED_CONTROL
+                } else {
+                    next as usize
+                };
+            }
             BackTab | Tab => {
-                self.focus = (self.focus + if shift || key.code == BackTab { 4 } else { 1 }) % 5;
+                self.focus = (self.focus
+                    + if shift || key.code == BackTab {
+                        SIDEBAR
+                    } else {
+                        1
+                    })
+                    % (SIDEBAR + 1);
                 if self.focus < 3 {
                     self.zone = self.focus;
                     self.sync_hsv();
@@ -171,7 +345,7 @@ impl Editor {
                     self.keyboard.effect = effects[next].0;
                 }
             }
-            Up | Down | Left | Right if !self.keyboard.effect.is_off() => {
+            Up | Down | Left | Right if self.focus == 4 && !self.keyboard.effect.is_off() => {
                 self.keyboard.level.adjust(delta);
             }
             Char('x') => self.hex = Some(String::new()),
@@ -267,9 +441,16 @@ impl Editor {
                 }
             }
             Hit::Hex => self.hex = Some(String::new()),
-            Hit::Disabled => {
-                self.notify(Notice::Soon, "Yakında");
+            Hit::LedControl => {
+                self.focus = SIDEBAR;
+                self.cursor = LED_CONTROL;
             }
+            Hit::Sidebar(i) if i <= self.presets.0.len() => {
+                self.focus = SIDEBAR;
+                self.cursor = i;
+                return self.sidebar_action(i);
+            }
+            Hit::Sidebar(_) => {}
             Hit::Apply => return Action::Apply,
             Hit::Navigate(d) => {
                 return self.key(KeyEvent::from(if d < 0 {
@@ -277,6 +458,9 @@ impl Editor {
                 } else {
                     KeyCode::Down
                 }));
+            }
+            Hit::Horizontal(_) if self.focus == SIDEBAR => {
+                return self.sidebar_action(self.cursor);
             }
             Hit::Horizontal(d) => {
                 return self.key(KeyEvent::from(if d < 0 {
@@ -307,9 +491,13 @@ impl Editor {
             .keyboard
             .settings()
             .zip(self.applied.colors)
-            .filter(|((_, led), old)| full || led.color != *old)
+            .filter(|((_, led), old)| led.color != *old)
             .map(|(setting, _)| setting);
-        let result = write_zones(transport, zones);
+        let result = if full {
+            crate::write_keyboard(transport, self.keyboard)
+        } else {
+            write_zones(transport, zones)
+        };
         if let Err(error) = result {
             self.keyboard = self.applied;
             self.sync_hsv();
@@ -349,6 +537,15 @@ impl Editor {
     ) -> bool {
         use MouseButton::Left;
         use MouseEventKind::{Down, Drag, Up};
+        if matches!(
+            event,
+            Event::Key(KeyEvent {
+                kind: KeyEventKind::Release,
+                ..
+            })
+        ) {
+            return false;
+        }
         // A new press can be the first event after a lost mouse-up.
         let interrupted = matches!(
             event,
@@ -402,13 +599,11 @@ impl Editor {
                 match m.kind {
                     Down(Left) if m.modifiers.is_empty() => {
                         let Some(hit) = hit else { return false };
-                        if self.hex.is_some() {
-                            if m.row == areas.hints[0].y {
-                                return false;
-                            }
+                        if self.rename.is_some() {
+                            return false;
+                        } else if self.hex.is_some() {
                             match hit {
-                                Hit::Apply => self.key(KeyEvent::from(KeyCode::Enter)),
-                                Hit::Quit => Action::Quit,
+                                Hit::Quit if m.row != areas.hints[0].y => Action::Quit,
                                 _ => return false,
                             }
                         } else {
@@ -438,7 +633,34 @@ impl Editor {
             }
             _ => return false,
         };
+        if !matches!(action, Action::Change(Change::Delete))
+            && let Some((_, end)) = self.pending_delete.take()
+            && self.message_until == Some(end)
+        {
+            self.message.clear();
+            self.message_until = None;
+        }
         match action {
+            Action::Select(i) => {
+                if let Some(p) = self.presets.0.get(i) {
+                    self.keyboard = p.keyboard;
+                    self.sync_hsv();
+                    self.cursor = i;
+                    self.apply(true, transport, directory);
+                    // A state-file error does not undo a successful hardware write.
+                    if self.synced {
+                        self.active = Some(i);
+                        self.previous = None;
+                    }
+                } else {
+                    self.notify(Notice::Error, "Tanım bulunamadı");
+                }
+            }
+            Action::Change(change) => {
+                if let Err(error) = self.change(change, directory) {
+                    self.notify(Notice::Error, error);
+                }
+            }
             Action::Quit => {
                 if !self.apply(false, transport, directory) {
                     self.exit_error = Some(self.message.clone());
