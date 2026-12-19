@@ -2,10 +2,11 @@ mod acpi;
 mod model;
 mod protocol;
 mod state;
+mod tui;
 
 use acpi::{AcpiCall, Fake, Transport};
 use model::{Effect, LedSettings};
-use state::State;
+use state::{Saved, State};
 use std::env;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -18,20 +19,22 @@ fn run(
     state_dir: impl FnOnce() -> Result<PathBuf, String>,
 ) -> Result<(), String> {
     match args {
-        [] | ["help" | "--help" | "-h"] => {
+        [] => tui::run(transport, &state_dir()?)?,
+        ["help" | "--help" | "-h"] => {
             writeln!(
                 output,
                 "\
 Usage:
+  excalibur-tui
   excalibur-tui status
   excalibur-tui led --zone all|kbd|bias|logo|<3-8> --color RRGGBB --level 0-2 --effect N
   excalibur-tui apply
   excalibur-tui help
 
-kbd selects all three keyboard zones. N is 0-{}.
+kbd selects all three keyboard zones. N is one of {}.
 EXCALIBUR_FAKE=1 uses the in-memory backend.
-EXCALIBUR_STATE_DIR overrides the LED state directory and is required for led and apply in fake mode.",
-                Effect::MAX
+EXCALIBUR_STATE_DIR overrides the LED state directory and is required for the TUI, led and apply in fake mode.",
+                Effect::codes()
             )
             .map_err(|error| format!("cannot print help: {error}"))?;
         }
@@ -49,18 +52,47 @@ EXCALIBUR_STATE_DIR overrides the LED state directory and is required for led an
             let directory = state_dir()?;
             transport.set_led(settings)?;
             State::open(&directory, true)
-                .and_then(|state| state.save(settings))
+                .and_then(|state| state.save_led(settings))
                 .map_err(|error| format!("LED settings applied but {error}"))?;
         }
         ["apply"] => {
             let state = State::open(&state_dir()?, false)?;
-            transport.set_led(state.load()?)?;
+            match state.load()? {
+                Saved::Single(settings) => transport.set_led(settings)?,
+                Saved::Keyboard(keyboard) => write_keyboard(transport, keyboard)?,
+            }
         }
         [command, ..] => {
             return Err(format!(
                 "invalid command or arguments for {command:?}, see 'excalibur-tui help'"
             ));
         }
+    }
+    Ok(())
+}
+
+fn write_keyboard(transport: &mut dyn Transport, keyboard: model::Keyboard) -> Result<(), String> {
+    write_zones(transport, keyboard.settings())
+}
+
+fn write_zones(
+    transport: &mut dyn Transport,
+    zones: impl Iterator<Item = (&'static str, LedSettings)>,
+) -> Result<(), String> {
+    let mut written = Vec::new();
+    for (name, settings) in zones {
+        if let Err(error) = transport.set_led(settings) {
+            let progress = if written.is_empty() {
+                "Yazıldığı doğrulanan bölge yok".into()
+            } else {
+                format!("{} yazıldı", written.join(" ve "))
+            };
+            return Err(format!(
+                "{progress}, {name} ({}) hata verdi: {error}. Işık karışık kalmış olabilir, ayarlar kaydedilmedi.",
+                settings.zone
+            ));
+        }
+        written.push(name);
     }
     Ok(())
 }
@@ -114,7 +146,7 @@ mod tests {
     use crate::state::tests::TempDir;
 
     const LED_ARGS: &[&str] = &[
-        "led", "--zone", "kbd", "--color", "ff0000", "--level", "2", "--effect", "8",
+        "led", "--zone", "kbd", "--color", "ff0000", "--level", "2", "--effect", "7",
     ];
 
     #[test]
@@ -150,19 +182,91 @@ mod tests {
         let mut output = Vec::new();
         let directory = || Ok(temp.0.clone());
 
-        let error = run(
-            &[
-                "led", "--zone", "6", "--color", "ff0000", "--level", "2", "--effect", "9",
-            ],
-            &mut fake,
-            &mut output,
-            directory,
-        )
-        .unwrap_err();
-        assert_eq!(error, "invalid effect \"9\", expected 0-8");
+        for effect in ["2", "4", "5", "8", "9", "-1", "256", "abc", "+1", "01"] {
+            let error = run(
+                &[
+                    "led", "--zone", "6", "--color", "ff0000", "--level", "2", "--effect", effect,
+                ],
+                &mut fake,
+                &mut output,
+                directory,
+            )
+            .unwrap_err();
+            assert_eq!(
+                error,
+                format!("invalid effect {effect:?}, expected 0, 1, 3, 6, 7")
+            );
+        }
         assert!(run(&["apply"], &mut fake, &mut output, directory).is_err());
         assert!(fake.writes().is_empty());
         assert!(!temp.0.join("state").exists());
+    }
+
+    #[test]
+    fn single_zone_preserves_keyboard_state() {
+        let dir = TempDir::new();
+        let mut expected = model::Keyboard::default();
+        State::open(&dir.0, true)
+            .unwrap()
+            .save(Saved::Keyboard(expected))
+            .unwrap();
+        for (zone, index) in [
+            ("4", Some(1)),
+            ("bias", None),
+            ("3", Some(2)),
+            ("logo", None),
+            ("5", Some(0)),
+        ] {
+            let mut args = LED_ARGS.to_vec();
+            args[2] = zone;
+            args[4] = "123456";
+            args[6] = "1";
+            let mut fake = Fake::default();
+            run(&args, &mut fake, &mut Vec::new(), || Ok(dir.0.clone())).unwrap();
+            assert_eq!(fake.writes().len(), 1);
+            if let Some(i) = index {
+                expected.colors[i] = args[4].parse().unwrap();
+            }
+            assert_eq!(
+                State::open(&dir.0, false).unwrap().load().unwrap(),
+                Saved::Keyboard(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn help_lists_valid_effect_codes() {
+        let mut output = Vec::new();
+        run(
+            &["help"],
+            &mut Fake::default(),
+            &mut output,
+            || unreachable!(),
+        )
+        .unwrap();
+        assert!(
+            String::from_utf8(output)
+                .unwrap()
+                .contains("N is one of 0, 1, 3, 6, 7.")
+        );
+    }
+
+    #[test]
+    fn fake_cli_turns_off_led_with_zero_level() {
+        let temp = TempDir::new();
+        let mut fake = Fake::default();
+        let mut args = LED_ARGS.to_vec();
+        *args.last_mut().unwrap() = "0";
+        run(&args, &mut fake, &mut Vec::new(), || Ok(temp.0.clone())).unwrap();
+        assert_eq!(fake.writes().len(), 3);
+        for frame in fake.writes() {
+            assert_eq!(frame[8..12], [0, 0, 255, 0]);
+        }
+        assert!(
+            std::fs::read_to_string(temp.0.join("state"))
+                .unwrap()
+                .ends_with("level=0\neffect=0\n")
+        );
     }
 
     #[test]

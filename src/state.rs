@@ -1,4 +1,4 @@
-use crate::model::LedSettings;
+use crate::model::{Keyboard, LedSettings, Level, Zone};
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -37,6 +37,34 @@ pub fn directory(fake_mode: bool, override_dir: Option<OsString>) -> Result<Path
     Ok(PathBuf::from(home).join(".local/state/excalibur-tui"))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Saved {
+    Single(LedSettings),
+    Keyboard(Keyboard),
+}
+
+impl Saved {
+    fn parse(contents: &str) -> Result<Self, String> {
+        let mut lines = contents.lines();
+        if lines.next() == Some("keyboard-v1") {
+            let [left, middle, right, level, effect] = lines.collect::<Vec<_>>()[..] else {
+                return Err("invalid keyboard state".into());
+            };
+            let effect = effect.parse()?;
+            return Ok(Self::Keyboard(Keyboard {
+                colors: [left.parse()?, middle.parse()?, right.parse()?],
+                level: level.parse::<Level>()?.for_effect(effect),
+                effect,
+            }));
+        }
+        let fields = contents.lines().map(|line| {
+            line.split_once('=')
+                .ok_or_else(|| format!("invalid state line {line:?}"))
+        });
+        LedSettings::from_fields(fields).map(Self::Single)
+    }
+}
+
 pub struct State {
     path: PathBuf,
     _lock: File,
@@ -59,18 +87,45 @@ impl State {
         Ok(Self { path, _lock: lock })
     }
 
-    pub fn load(&self) -> Result<LedSettings, String> {
+    pub fn load(&self) -> Result<Saved, String> {
         let contents = fs::read_to_string(&self.path)
             .map_err(|error| format!("cannot read {}: {error}", self.path.display()))?;
-        let fields = contents.lines().map(|line| {
-            line.split_once('=')
-                .ok_or_else(|| format!("invalid state line {line:?}"))
-        });
-        LedSettings::from_fields(fields)
-            .map_err(|error| format!("{}: {error}", self.path.display()))
+        Saved::parse(&contents).map_err(|error| format!("{}: {error}", self.path.display()))
     }
 
-    pub fn save(&self, settings: LedSettings) -> Result<(), String> {
+    pub fn keyboard(directory: &Path) -> Result<Keyboard, String> {
+        if !directory
+            .join("state")
+            .try_exists()
+            .map_err(|e| e.to_string())?
+        {
+            return Ok(Keyboard::default());
+        }
+        Ok(match Self::open(directory, false)?.load()? {
+            Saved::Single(led) => led.into(),
+            Saved::Keyboard(keyboard) => keyboard,
+        })
+    }
+
+    pub fn save_led(&self, led: LedSettings) -> Result<(), String> {
+        if !matches!(led.zone, Zone::Keyboard | Zone::All)
+            && self.path.try_exists().map_err(|e| e.to_string())?
+            && let Saved::Keyboard(mut keyboard) = self.load()?
+        {
+            // keyboard-v1 has one shared effect and level, and no bias/logo fields.
+            let Some(i) = Keyboard::ZONES
+                .iter()
+                .position(|&(zone, _)| zone == led.zone)
+            else {
+                return Ok(());
+            };
+            keyboard.colors[i] = led.color;
+            return self.save(Saved::Keyboard(keyboard));
+        }
+        self.save(Saved::Single(led))
+    }
+
+    pub fn save(&self, settings: Saved) -> Result<(), String> {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -84,11 +139,21 @@ impl State {
                 .create_new(true)
                 .open(&temp)?;
             let result = (|| {
-                write!(
-                    file,
-                    "zone={}\ncolor={}\nlevel={}\neffect={}\n",
-                    settings.zone, settings.color, settings.level, settings.effect
-                )?;
+                match settings {
+                    Saved::Keyboard(Keyboard {
+                        colors: [left, middle, right],
+                        level,
+                        effect,
+                    }) => writeln!(
+                        file,
+                        "keyboard-v1\n{left}\n{middle}\n{right}\n{level}\n{effect}"
+                    )?,
+                    Saved::Single(settings) => write!(
+                        file,
+                        "zone={}\ncolor={}\nlevel={}\neffect={}\n",
+                        settings.zone, settings.color, settings.level, settings.effect
+                    )?,
+                }
                 file.sync_all()?;
                 fs::rename(&temp, &self.path)
             })();
@@ -137,20 +202,20 @@ pub(crate) mod tests {
             zone: "kbd".parse().unwrap(),
             color: "05ab00".parse().unwrap(),
             level: "1".parse().unwrap(),
-            effect: "8".parse().unwrap(),
+            effect: "7".parse().unwrap(),
         };
         let directory = temp.0.join("nested");
         State::open(&directory, true)
             .unwrap()
-            .save(settings)
+            .save(Saved::Single(settings))
             .unwrap();
         assert_eq!(
             State::open(&directory, false).unwrap().load().unwrap(),
-            settings
+            Saved::Single(settings)
         );
         assert_eq!(
             fs::read_to_string(directory.join("state")).unwrap(),
-            "zone=kbd\ncolor=05AB00\nlevel=1\neffect=8\n"
+            "zone=kbd\ncolor=05AB00\nlevel=1\neffect=7\n"
         );
     }
 }

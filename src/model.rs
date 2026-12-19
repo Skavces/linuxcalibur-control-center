@@ -62,6 +62,24 @@ impl fmt::Display for Zone {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rgb(u32);
 
+impl Rgb {
+    pub fn from_channels([r, g, b]: [u8; 3]) -> Self {
+        Self(u32::from_be_bytes([0, r, g, b]))
+    }
+
+    pub fn channels(self) -> [u8; 3] {
+        let [_, r, g, b] = self.0.to_be_bytes();
+        [r, g, b]
+    }
+
+    pub fn adjust(&mut self, channel: usize, delta: i8) {
+        let mut rgb = self.channels();
+        rgb[channel] = rgb[channel].saturating_add_signed(delta);
+        let [r, g, b] = rgb;
+        self.0 = u32::from_be_bytes([0, r, g, b]);
+    }
+}
+
 impl FromStr for Rgb {
     type Err = String;
 
@@ -86,6 +104,21 @@ impl fmt::Display for Rgb {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Level(u8);
 
+impl Level {
+    pub const MIN: Self = Self(0);
+    pub fn number(self) -> u8 {
+        self.0
+    }
+    pub const MAX: u8 = 2;
+    pub fn adjust(&mut self, delta: i8) {
+        self.0 = self.0.saturating_add_signed(delta).min(Self::MAX);
+    }
+
+    pub fn for_effect(self, effect: Effect) -> Self {
+        if effect.is_off() { Self::MIN } else { self }
+    }
+}
+
 impl FromStr for Level {
     type Err = String;
 
@@ -93,7 +126,7 @@ impl FromStr for Level {
         value
             .parse::<u8>()
             .ok()
-            .filter(|&level| level <= 2)
+            .filter(|&level| level <= Self::MAX)
             .map(Self)
             .ok_or_else(|| format!("invalid level {value:?}, expected 0-2"))
     }
@@ -109,7 +142,32 @@ impl fmt::Display for Level {
 pub struct Effect(u8);
 
 impl Effect {
-    pub const MAX: u8 = 8;
+    pub const OFF: Self = Self(0);
+    const STATIC: Self = Self(1);
+    const ALL: [(Self, &'static str); 5] = [
+        (Self::OFF, "Kapalı"),
+        (Self::STATIC, "Statik"),
+        (Self(3), "Nefes"),
+        (Self(6), "Renkli döngü"),
+        (Self(7), "Dinamik ışık"),
+    ];
+    pub const ACTIVE_COUNT: usize = Self::ALL.len() - 1;
+
+    pub fn is_off(self) -> bool {
+        self == Self::OFF
+    }
+
+    pub fn active() -> &'static [(Self, &'static str)] {
+        &Self::ALL[1..]
+    }
+
+    pub fn codes() -> String {
+        Self::ALL.map(|(effect, _)| effect.to_string()).join(", ")
+    }
+
+    pub fn number(self) -> u8 {
+        self.0
+    }
 }
 
 impl FromStr for Effect {
@@ -119,9 +177,10 @@ impl FromStr for Effect {
         value
             .parse::<u8>()
             .ok()
-            .filter(|&effect| effect <= Self::MAX)
-            .map(Self)
-            .ok_or_else(|| format!("invalid effect {value:?}, expected 0-{}", Self::MAX))
+            .filter(|_| value.len() == 1)
+            .and_then(|code| Self::ALL.iter().find(|(effect, _)| effect.number() == code))
+            .map(|&(effect, _)| effect)
+            .ok_or_else(|| format!("invalid effect {value:?}, expected {}", Self::codes()))
     }
 }
 
@@ -158,12 +217,14 @@ impl LedSettings {
         let required = |index: usize| {
             values[index].ok_or_else(|| format!("missing LED setting {:?}", keys[index]))
         };
-        Ok(Self {
+        let mut settings = Self {
             zone: required(0)?.parse()?,
             color: required(1)?.parse()?,
             level: required(2)?.parse()?,
             effect: required(3)?.parse()?,
-        })
+        };
+        settings.level = settings.level.for_effect(settings.effect);
+        Ok(settings)
     }
 
     pub fn packed_color(self) -> u32 {
@@ -177,4 +238,63 @@ pub struct Status {
     pub gpu_c: u32,
     pub cpu_rpm: u32,
     pub gpu_rpm: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Keyboard {
+    pub colors: [Rgb; 3],
+    pub level: Level,
+    pub effect: Effect,
+}
+
+impl Default for Keyboard {
+    fn default() -> Self {
+        Self {
+            colors: [Rgb(0xff0000), Rgb(0x00ff00), Rgb(0x0000ff)],
+            level: Level(Level::MAX),
+            effect: Effect::STATIC,
+        }
+    }
+}
+
+impl Keyboard {
+    pub const ZONES: [(Zone, &'static str); 3] = [
+        (Zone::Key5, "Sol"),
+        (Zone::Key4, "Orta"),
+        (Zone::Key3, "Sağ"),
+    ];
+
+    pub fn settings(self) -> impl Iterator<Item = (&'static str, LedSettings)> {
+        Self::ZONES
+            .into_iter()
+            .zip(self.colors)
+            .map(move |((zone, name), color)| {
+                (
+                    name,
+                    LedSettings {
+                        zone,
+                        color,
+                        level: self.level,
+                        effect: self.effect,
+                    },
+                )
+            })
+    }
+}
+
+impl From<LedSettings> for Keyboard {
+    fn from(led: LedSettings) -> Self {
+        let mut keyboard = Self::default();
+        if matches!(led.zone, Zone::Bias | Zone::Logo) {
+            return keyboard;
+        }
+        keyboard.level = led.level;
+        keyboard.effect = led.effect;
+        for ((zone, _), color) in Self::ZONES.into_iter().zip(&mut keyboard.colors) {
+            if matches!(led.zone, Zone::Keyboard | Zone::All) || zone == led.zone {
+                *color = led.color;
+            }
+        }
+        keyboard
+    }
 }
