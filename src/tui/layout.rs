@@ -1,4 +1,5 @@
-use crate::model::{Effect, Rgb};
+use super::hsv::Hsv;
+use crate::model::Effect;
 use ratatui::layout::{Position, Rect};
 
 pub(super) const MENU: [&str; 6] = [
@@ -9,13 +10,15 @@ pub(super) const MENU: [&str; 6] = [
     "Verim",
     "Kullanıcı Tanımı",
 ];
-pub(super) const HINTS: [&str; 6] = [
-    "Enter Seç/Uygula",
-    "↑↓ Gezin",
-    "←→ Bölge değiştir",
+pub(super) const HINTS: [&str; 8] = [
+    "Enter Uygula",
+    "↑↓ Kanal",
+    "←→ Bölge",
     "Space Aç/Kapat",
     "R Sıfırla",
     "q Çık",
+    "x Hex",
+    "Tab Odak",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,13 +27,15 @@ pub(super) enum Hit {
     Power,
     All,
     Effect(Effect),
-    Color(Rgb),
+    Wheel(u16, u16),
+    Value(u16),
+    Tab,
     Level(i8),
     Hex,
     Disabled,
     Apply,
     Navigate(i8),
-    Switch(i8),
+    Horizontal(i8),
     Reset,
     Quit,
 }
@@ -43,10 +48,11 @@ pub(super) struct Areas {
     pub power: Rect,
     pub all: Rect,
     pub effects: [Rect; Effect::ACTIVE_COUNT],
-    pub palette: Rect,
+    pub wheel: Rect,
+    pub value: Rect,
     pub hex: Rect,
     pub slider: Rect,
-    pub hints: [Rect; 6],
+    pub hints: [Rect; 8],
     pub quit: Rect,
     pub message: Rect,
 }
@@ -77,7 +83,15 @@ pub(super) fn areas(a: Rect) -> Option<Areas> {
     let x = a.x + 19;
     let w = panel.x - x - 1;
     let row = |dy| Rect::new(panel.x + 2, y + dy, panel.width - 4, 1);
-    let gap = (panel.height - 23).min(9) / 3;
+    let rows = (panel.height - 14).min((panel.width - 13) / 2).min(14);
+    let gap = (panel.height - 14 - rows) / 3;
+    let wheel = Rect::new(panel.x + 2, y + 9 + 2 * gap, 2 * rows, rows);
+    let hex = Rect::new(
+        wheel.right() + 1,
+        wheel.y + 1,
+        panel.right() - wheel.right() - 2,
+        1,
+    );
     let footer_width = HINTS
         .iter()
         .map(|s| s.chars().count() as u16 + 3)
@@ -99,11 +113,9 @@ pub(super) fn areas(a: Rect) -> Option<Areas> {
         power: row(1),
         all: row(2),
         effects: std::array::from_fn(|i| row(4 + gap + i as u16)),
-        palette: Rect {
-            height: 6,
-            ..row(12 + 2 * gap)
-        },
-        hex: row(18 + 2 * gap),
+        wheel,
+        value: Rect::new(wheel.x, wheel.bottom(), wheel.width, 1),
+        hex,
         slider: Rect::new(panel.x + 14, panel.bottom() - 3, panel.width - 22, 1),
         hints,
         quit: Rect::new(a.right() - 9, a.y, 9, 1),
@@ -111,36 +123,63 @@ pub(super) fn areas(a: Rect) -> Option<Areas> {
     })
 }
 
-// Six linear RGB ramps around the hue wheel. Include all three primary colors.
-pub(super) fn swatch(col: u16, row: u16) -> Rgb {
-    let hue = if col == 5 {
-        32
-    } else if col == 11 {
-        64
-    } else {
-        col * 6
-    };
-    let v = 255 - row * 42;
-    let up = v * (hue % 16) / 16;
-    let down = v - up;
-    Rgb::from_channels(
-        match hue / 16 {
-            0 => [v, up, 0],
-            1 => [down, v, 0],
-            2 => [0, v, up],
-            3 => [0, down, v],
-            4 => [up, 0, v],
-            _ => [v, 0, down],
-        }
-        .map(|n| n as u8),
-    )
-}
-
 impl Areas {
-    pub fn swatch_rect(&self, col: u16, row: u16) -> Rect {
-        let p = self.palette;
-        let edge = |n: u16| p.x + (n * p.width).div_ceil(16);
-        Rect::new(edge(col), p.y + row, edge(col + 1) - edge(col), 1)
+    // Half-pixel offsets keep the even-diameter disk symmetric.
+    fn offset(&self, x: u16, pixel_y: f32) -> (f32, f32) {
+        let r = f32::from(self.wheel.height);
+        (
+            f32::from(x) - f32::from(self.wheel.x) + 0.5 - r,
+            pixel_y + 0.5 - r,
+        )
+    }
+
+    pub fn pixel(&self, x: u16, pixel_y: u16) -> Option<Hsv> {
+        let (dx, dy) = self.offset(x, pixel_y.into());
+        let r = f32::from(self.wheel.height);
+        (dx.hypot(dy) <= r).then(|| {
+            let white = dx.abs() <= 0.5 && dy.abs() <= 0.5;
+            let base = Hsv {
+                h: 0.,
+                s: 0.,
+                v: 1.,
+            };
+            if white {
+                base
+            } else {
+                base.at_point(dx, dy, r - 0.5)
+            }
+        })
+    }
+
+    pub fn wheel_color(&self, hsv: Hsv, x: u16, y: u16) -> Hsv {
+        let w = self.wheel;
+        let (dx, dy) = self.offset(x, 2. * (f32::from(y) - f32::from(w.y)) + 0.5);
+        let dx = if dx.abs() <= 0.5 { 0. } else { dx };
+        // The terminal reports a row, not a half-block. Snap the center
+        // to white and sample the outer pixel along the top and bottom.
+        let dy = if y == w.y + w.height / 2 {
+            0.
+        } else if y == w.y || y == w.bottom() - 1 {
+            dy + 0.5 * dy.signum()
+        } else {
+            dy
+        };
+        hsv.at_point(dx, dy, f32::from(w.height) - 0.5)
+    }
+
+    pub fn marker(&self, hsv: Hsv) -> (u16, u16) {
+        let w = self.wheel;
+        let r = f32::from(w.height);
+        let d = hsv.s * (r - 0.5);
+        (
+            w.x + (r + d * hsv.h.cos()) as u16,
+            w.y + ((r + d * hsv.h.sin()) / 2.) as u16,
+        )
+    }
+
+    pub fn value_at(&self, x: u16) -> f32 {
+        let v = self.value;
+        f32::from(x.clamp(v.x, v.right() - 1) - v.x) / f32::from(v.width - 1)
     }
 
     pub fn hit(&self, x: u16, y: u16) -> Option<Hit> {
@@ -156,11 +195,13 @@ impl Areas {
                 return Some(action);
             }
         }
-        if inside(&self.palette) {
-            return Some(Color(swatch(
-                (x - self.palette.x) * 16 / self.palette.width,
-                y - self.palette.y,
-            )));
+        if inside(&self.wheel) {
+            let py = 2 * (y - self.wheel.y);
+            return (self.pixel(x, py).is_some() || self.pixel(x, py + 1).is_some())
+                .then_some(Wheel(x, y));
+        }
+        if inside(&self.value) {
+            return Some(Value(x));
         }
         let s = self.slider;
         if inside(&Rect::new(
@@ -189,6 +230,17 @@ impl Areas {
         }
         let i = self.hints.iter().position(inside)?;
         let dir = if x <= self.hints[i].x + 1 { -1 } else { 1 };
-        Some([Apply, Navigate(dir), Switch(dir), Power, Reset, Quit][i])
+        Some(
+            [
+                Apply,
+                Navigate(dir),
+                Horizontal(dir),
+                Power,
+                Reset,
+                Quit,
+                Hex,
+                Tab,
+            ][i],
+        )
     }
 }

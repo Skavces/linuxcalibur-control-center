@@ -362,16 +362,25 @@ fn render_status_and_sensor_failure() {
                 .collect();
             let areas = layout::areas(Rect::new(0, 0, width, height)).unwrap();
             let buffer = terminal.backend().buffer();
-            let p = areas.palette;
-            for col in 0..16 {
-                for row in 0..6 {
-                    let [r, g, b] = layout::swatch(col, row).channels();
-                    let pos = (areas.swatch_rect(col, row).x, p.y + row);
-                    assert_eq!(buffer[pos].bg, ratatui::style::Color::Rgb(r, g, b));
-                    assert_eq!(
-                        areas.hit(pos.0, pos.1),
-                        Some(Hit::Color(layout::swatch(col, row)))
-                    );
+            let p = areas.wheel;
+            let center = (p.x + p.width / 2, p.y + p.height / 2);
+            assert_eq!(buffer[center].symbol(), "▀");
+            assert_eq!(buffer[center].fg, ratatui::style::Color::Rgb(255, 255, 255));
+            for x in p.x..p.right() {
+                for y in p.y..p.bottom() {
+                    let py = 2 * (y - p.y);
+                    let cell = &buffer[(x, y)];
+                    if (x, y) == areas.marker(editor.hsv) {
+                        assert_eq!(cell.symbol(), "○");
+                        continue;
+                    }
+                    assert_eq!(cell.symbol(), "▀");
+                    for (dy, ink) in [(0, cell.fg), (1, cell.bg)] {
+                        let [r, g, b] = areas
+                            .pixel(x, py + dy)
+                            .map_or([24, 27, 33], |h| h.rgb().channels());
+                        assert_eq!(ink, ratatui::style::Color::Rgb(r, g, b));
+                    }
                 }
             }
             for label in [
@@ -465,6 +474,7 @@ fn pointer_controls_and_footer() {
     assert_eq!(e.zone, 1);
     click(&mut e, &mut f, &d, l.hints[1]);
     assert_eq!(e.channel, 1);
+    click(&mut e, &mut f, &d, l.tabs[1]);
     click(&mut e, &mut f, &d, l.hints[2]);
     assert_eq!(e.zone, 2);
     assert!(f.writes().is_empty());
@@ -492,10 +502,13 @@ fn drag_previews_then_commits_only_changed_zones() {
     let mut f = Fake::default();
     let d = TempDir::new();
     click(&mut e, &mut f, &d, l.tabs[1]);
-    let p = l.palette;
+    let p = l.wheel;
     for (kind, x) in [(Down(L), 2), (Drag(L), 7), (Drag(L), 14)] {
         e.handle(mouse(kind, p.x + x, p.y + 2), Some(&l), &mut f, &d.0);
-        assert_eq!(e.keyboard.colors[1], layout::swatch(x * 16 / p.width, 2));
+        assert_eq!(
+            e.keyboard.colors[1],
+            l.wheel_color(Hsv::default(), p.x + x, p.y + 2).rgb()
+        );
         assert!(f.writes().is_empty());
         assert!(!d.0.join("state").exists());
     }
@@ -505,7 +518,7 @@ fn drag_previews_then_commits_only_changed_zones() {
     click(&mut e, &mut f, &d, l.all);
     assert!(e.all);
     click(&mut e, &mut f, &d, p);
-    assert_eq!(e.keyboard.colors, [layout::swatch(7, 3); 3]);
+    assert_eq!(e.keyboard.colors, [Rgb::from_channels([255; 3]); 3]);
     assert_eq!(zones(&f), [5, 4, 3, 5, 4, 3]);
     let s = l.slider;
     for (kind, x, n) in [
@@ -531,7 +544,7 @@ fn off_color_and_keyboard_coalescing() {
     let mut e = Editor::default();
     let mut f = Fake::default();
     click(&mut e, &mut f, &d, screen().power);
-    click(&mut e, &mut f, &d, screen().palette);
+    click(&mut e, &mut f, &d, screen().wheel);
     assert_eq!(zones(&f), [5, 4, 3, 5]);
     assert_eq!(f.writes()[3][11], 0);
     assert_eq!(State::keyboard(&d.0).unwrap(), e.keyboard);
@@ -540,7 +553,7 @@ fn off_color_and_keyboard_coalescing() {
     e.press(key(Esc), &mut f, &d.0);
     let start = Instant::now();
     for _ in 0..3 {
-        e.press(KeyEvent::new(Right, KeyModifiers::SHIFT), &mut f, &d.0);
+        e.press(KeyEvent::new(Left, KeyModifiers::SHIFT), &mut f, &d.0);
     }
     assert!(e.deadline.unwrap() <= start + Duration::from_millis(150));
     assert_eq!(f.writes().len(), 4);
@@ -572,7 +585,7 @@ fn failed_live_edit_restores_loaded_color_and_preserves_state() {
     assert!(e.apply(true, &mut Fake::default(), &d.0));
     let initial = e.keyboard;
     let l = screen();
-    let p = l.palette;
+    let p = l.wheel;
     e.handle(
         mouse(
             MouseEventKind::Down(MouseButton::Left),
@@ -587,7 +600,12 @@ fn failed_live_edit_restores_loaded_color_and_preserves_state() {
         MouseEventKind::Down(MouseButton::Left),
         MouseEventKind::Up(MouseButton::Left),
     ] {
-        e.handle(mouse(kind, p.x, p.y), Some(&l), &mut Reject, &d.0);
+        e.handle(
+            mouse(kind, p.x + p.width / 2, p.y + p.height / 2),
+            Some(&l),
+            &mut Reject,
+            &d.0,
+        );
     }
     assert!(e.message.contains("reddedildi"));
     assert!(e.message.contains("Yazıldığı doğrulanan bölge yok"));
@@ -653,7 +671,7 @@ fn exit_flushes_only_pending_changes_even_before_sync() {
 #[test]
 fn missing_mouse_up_commits_before_next_input() {
     let l = screen();
-    let p = l.palette;
+    let p = l.wheel;
     for event in [
         Event::Key(key(Tab)),
         mouse(
@@ -667,7 +685,11 @@ fn missing_mouse_up_commits_before_next_input() {
         let mut f = Fake::default();
         let mut e = Editor::default();
         e.handle(
-            mouse(MouseEventKind::Down(MouseButton::Left), p.x, p.y + 1),
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                p.x + p.width / 2,
+                p.y + p.height / 2,
+            ),
             Some(&l),
             &mut f,
             &d.0,
@@ -679,7 +701,7 @@ fn missing_mouse_up_commits_before_next_input() {
         assert_eq!(zones(&f), [5, 4, 3]);
         assert_eq!(
             State::keyboard(&d.0).unwrap().colors[0],
-            layout::swatch(0, 1)
+            Rgb::from_channels([255; 3])
         );
     }
 }
@@ -689,7 +711,7 @@ fn select_all_reports_scope_and_reset_clears_it() {
     let mut e = Editor::default();
     let d = TempDir::new();
     let mut f = Fake::default();
-    e.click(Hit::All);
+    e.click(&screen(), Hit::All);
     assert_eq!(
         e.message,
         "Hepsini seç açık: renk üç bölgeye birden uygulanır"
@@ -699,9 +721,9 @@ fn select_all_reports_scope_and_reset_clears_it() {
     assert!(e.message.starts_with("Hepsini seç açık"));
     e.flush_due(Instant::now() + Duration::from_secs(5), &mut f, &d.0);
     assert!(e.message.is_empty());
-    e.click(Hit::All);
+    e.click(&screen(), Hit::All);
     assert_eq!(e.message, "Hepsini seç kapalı");
-    e.click(Hit::All);
+    e.click(&screen(), Hit::All);
     e.press(key(Char('R')), &mut f, &d.0);
     assert!(!e.all);
 }
@@ -739,19 +761,26 @@ fn compact_screen_keeps_focus_messages_and_hex_visible() {
             .draw(|f| view::draw(f, &e, &Fake::default().status()))
             .unwrap();
         let b = terminal.backend().buffer();
-        let marker = b.content().iter().find(|c| c.symbol() == "›").unwrap();
+        let marker = match focus {
+            3 => &b[(l.panel.x + 1, l.effects[0].y - 1)],
+            4 => &b[(l.panel.x + 1, l.slider.y - 1)],
+            _ => b.content().iter().find(|c| c.symbol() == "›").unwrap(),
+        };
         assert_eq!(marker.fg, Color::Rgb(83, 222, 244));
         assert!(b.content().iter().any(
             |c| c.symbol() == "B" && c.modifier.contains(Modifier::BOLD | Modifier::UNDERLINED)
         ));
         let text: String = b.content().iter().map(|c| c.symbol()).collect();
-        assert!(text.contains("#FF0000   [x] Hex"));
+        assert!(text.contains("#FF0000"));
+        assert!(text.contains("x Hex"));
+        assert!(!text.contains("[x] Hex"));
+        assert!(text.contains("Parlaklık: ["));
         assert!(text.contains("[ ] Hepsini seç"));
         assert!(text.contains("[ON]"));
     }
     e.toggle();
-    e.click(Hit::All);
-    e.click(Hit::Disabled);
+    e.click(&screen(), Hit::All);
+    e.click(&screen(), Hit::Disabled);
     e.key(key(Char('x')));
     terminal
         .draw(|f| view::draw(f, &e, &Fake::default().status()))
@@ -762,15 +791,146 @@ fn compact_screen_keeps_focus_messages_and_hex_visible() {
         "[OFF]",
         "[x] Hepsini seç",
         "EFEKT · Kapalı",
-        "#______ · Enter · Esc",
+        "#______",
         "Yakında",
         "RRGGBB   Enter",
-        "Enter Seç/Uygula",
+        "Enter onayla",
     ] {
         assert!(text.contains(label), "{label}");
     }
     assert_eq!(b[(l.message.x, l.message.y)].fg, Color::Yellow);
+    assert_eq!(b[(l.all.x, l.all.y)].fg, Color::Rgb(255, 138, 30));
+    assert_ne!(b[(0, l.message.y)].bg, b[(0, l.message.bottom())].bg);
     for r in l.effects {
         assert_eq!(b[(r.x + 1, r.y)].fg, Color::Rgb(111, 119, 133));
     }
+}
+
+#[test]
+fn hsv_round_trip_and_gray_preserves_hue() {
+    for r in (0..=255).step_by(17) {
+        for g in (0..=255).step_by(17) {
+            for b in (0..=255).step_by(17) {
+                let c = Rgb::from_channels([r, g, b]);
+                let hsv = Hsv::from_rgb(c, 1.25);
+                if r == g && g == b {
+                    assert_eq!(hsv.h, 1.25);
+                }
+                for (a, b) in c.channels().into_iter().zip(hsv.rgb().channels()) {
+                    assert!(a.abs_diff(b) <= 1);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn wheel_geometry_and_value_endpoints() {
+    for (width, height) in [(100, 30), (140, 40), (101, 31), (100, 60), (140, 30)] {
+        let l = layout::areas(Rect::new(0, 0, width, height)).unwrap();
+        let w = l.wheel;
+        assert_eq!(w.width, 2 * w.height);
+        assert!((6..=14).contains(&w.height));
+        assert_eq!(l.panel.intersection(w), w);
+        assert_eq!(l.panel.intersection(l.value), l.value);
+        assert!(w.y > l.effects[3].y + 1);
+        assert_eq!(w.bottom(), l.value.y);
+        assert!(l.value.y < l.slider.y - 1);
+        assert_eq!(l.hit(w.x, w.y), None);
+        let hsv = Hsv::from_rgb(Rgb::from_channels([0, 255, 0]), 0.);
+        let y = w.y + w.height / 2;
+        let white = l.wheel_color(hsv, w.x + w.width / 2, y);
+        assert_eq!(white.rgb().channels(), [255; 3]);
+        assert_eq!(white.h, hsv.h);
+        assert_eq!(l.wheel_color(hsv, w.right() - 1, y).s, 1.);
+        assert_eq!(l.wheel_color(hsv, 0, 0).s, 1.);
+        for (x, c) in [(l.value.x, [0; 3]), (l.value.right() - 1, [0, 255, 0])] {
+            assert_eq!(
+                Hsv {
+                    v: l.value_at(x),
+                    ..hsv
+                }
+                .rgb()
+                .channels(),
+                c
+            );
+        }
+    }
+}
+
+#[test]
+fn drag_capture_clamps_and_value_recovers_color_after_black() {
+    use MouseButton::Left as L;
+    use MouseEventKind::{Down, Drag, Up};
+    let l = screen();
+    let mut e = Editor::default();
+    let mut f = Fake::default();
+    let d = TempDir::new();
+    let w = l.wheel;
+    let y = w.y + w.height / 2;
+    e.handle(mouse(Down(L), w.x + w.width / 2, y), Some(&l), &mut f, &d.0);
+    assert_eq!(e.keyboard.colors[0].channels(), [255; 3]);
+    e.handle(mouse(Drag(L), 0, y), Some(&l), &mut f, &d.0);
+    assert_eq!(e.keyboard.colors[0].channels(), [0, 255, 255]);
+    assert!(f.writes().is_empty());
+    e.handle(mouse(Up(L), 0, y), Some(&l), &mut f, &d.0);
+    assert_eq!(zones(&f), [5, 4, 3]);
+    let v = l.value;
+    e.handle(mouse(Down(L), v.x, v.y), Some(&l), &mut f, &d.0);
+    assert_eq!(e.keyboard.colors[0].channels(), [0; 3]);
+    e.handle(mouse(Drag(L), v.x + v.width / 2, 0), Some(&l), &mut f, &d.0);
+    let gray = e.keyboard.colors[0].channels()[1];
+    assert!((1..255).contains(&gray));
+    assert_eq!(f.writes().len(), 3);
+    e.handle(mouse(Up(L), 0, 0), Some(&l), &mut f, &d.0);
+    assert_eq!(zones(&f), [5, 4, 3, 5]);
+    click(&mut e, &mut f, &d, Rect::new(v.right() - 1, v.y, 1, 1));
+    assert_eq!(e.keyboard.colors[0].channels(), [0, 255, 255]);
+}
+
+#[test]
+fn hsv_tracks_loaded_hex_channel_zone_and_reset_colors() {
+    let d = TempDir::new();
+    fs::write(
+        d.0.join("state"),
+        "keyboard-v1\n804020\n00FF00\n0000FF\n1\n1\n",
+    )
+    .unwrap();
+    let mut e = Editor::load(&d.0);
+    assert_eq!(e.hsv.rgb().channels(), [128, 64, 32]);
+    e.key(key(Tab));
+    assert_eq!(e.hsv.rgb().channels(), [0, 255, 0]);
+    let hue = e.hsv.h;
+    for c in "x808080".chars() {
+        e.key(key(Char(c)));
+    }
+    e.key(key(Enter));
+    assert_eq!(e.hsv.h, hue);
+    assert_eq!(e.hsv.s, 0.);
+    assert_eq!(e.hsv.rgb().channels(), [128; 3]);
+    e.key(KeyEvent::new(Right, KeyModifiers::SHIFT));
+    assert_eq!(e.hsv.rgb().channels(), [129, 128, 128]);
+    let mut f = Fake::default();
+    e.press(key(Char('R')), &mut f, &d.0);
+    assert_eq!(e.hsv.rgb().channels(), [0, 255, 0]);
+}
+
+#[test]
+fn select_all_writes_in_order_even_when_first_zone_already_matches() {
+    let l = screen();
+    let mut e = Editor {
+        synced: true,
+        all: true,
+        ..Editor::default()
+    };
+    let d = TempDir::new();
+    let mut f = Fake::default();
+    click(
+        &mut e,
+        &mut f,
+        &d,
+        Rect::new(l.wheel.right() - 1, l.wheel.y + l.wheel.height / 2, 1, 1),
+    );
+    assert_eq!(zones(&f), [5, 4, 3]);
+    assert_eq!(e.keyboard.colors, [Rgb::from_channels([255, 0, 0]); 3]);
 }

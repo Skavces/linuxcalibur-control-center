@@ -1,9 +1,11 @@
+mod hsv;
 mod layout;
 #[cfg(test)]
 mod tests;
 mod view;
 use crate::model::{Effect, Level, Rgb};
 use crossterm::event::{DisableMouseCapture, EnableMouseCapture, MouseButton, MouseEventKind};
+use hsv::Hsv;
 use layout::{Areas, Hit};
 
 use crate::{
@@ -47,8 +49,8 @@ struct Editor {
     zone: usize,
     all: bool,
     rgb_edit: bool,
-    drag: Option<Keyboard>,
-    dragging_level: bool,
+    hsv: Hsv,
+    drag: Option<(Keyboard, Hsv, Hit)>,
     deadline: Option<Instant>,
     synced: bool,
     exit_error: Option<String>,
@@ -71,6 +73,7 @@ impl Editor {
     fn load(directory: &Path) -> Self {
         match State::keyboard(directory) {
             Ok(keyboard) => Self {
+                hsv: Hsv::from_rgb(keyboard.colors[0], 0.),
                 applied: keyboard,
                 keyboard,
                 ..Self::default()
@@ -144,6 +147,7 @@ impl Editor {
                 self.focus = (self.focus + if shift || key.code == BackTab { 4 } else { 1 }) % 5;
                 if self.focus < 3 {
                     self.zone = self.focus;
+                    self.sync_hsv();
                 }
                 self.rgb_edit = false;
             }
@@ -181,7 +185,23 @@ impl Editor {
         Action::Edit
     }
 
+    fn pick(&mut self, hsv: Hsv) {
+        self.hsv = hsv;
+        self.focus = self.zone;
+        self.rgb_edit = false;
+        self.set_rgb(hsv.rgb());
+    }
+
+    fn sync_hsv(&mut self) {
+        self.hsv = Hsv::from_rgb(self.keyboard.colors[self.zone], self.hsv.h);
+    }
+
     fn color(&mut self, color: Rgb) {
+        self.set_rgb(color);
+        self.sync_hsv();
+    }
+
+    fn set_rgb(&mut self, color: Rgb) {
         if self.all {
             self.keyboard.colors = [color; 3];
         } else {
@@ -192,6 +212,7 @@ impl Editor {
     fn switch(&mut self, delta: i8) {
         self.zone = (self.zone as i8 + delta).rem_euclid(3) as usize;
         self.focus = self.zone;
+        self.sync_hsv();
         self.rgb_edit = false;
     }
 
@@ -208,7 +229,7 @@ impl Editor {
         }
     }
 
-    fn click(&mut self, hit: Hit) -> Action {
+    fn click(&mut self, areas: &Areas, hit: Hit) -> Action {
         match hit {
             Hit::Zone(i) => {
                 self.zone = i;
@@ -232,10 +253,12 @@ impl Editor {
                     self.keyboard.effect = effect;
                 }
             }
-            Hit::Color(c) => {
-                self.switch(0);
-                self.color(c);
-            }
+            Hit::Wheel(x, y) => self.pick(areas.wheel_color(self.hsv, x, y)),
+            Hit::Value(x) => self.pick(Hsv {
+                v: areas.value_at(x),
+                ..self.hsv
+            }),
+            Hit::Tab => return self.key(KeyEvent::from(KeyCode::Tab)),
             Hit::Level(n) => {
                 self.focus = 4;
                 if !self.keyboard.effect.is_off() {
@@ -255,7 +278,13 @@ impl Editor {
                     KeyCode::Down
                 }));
             }
-            Hit::Switch(d) => self.switch(d),
+            Hit::Horizontal(d) => {
+                return self.key(KeyEvent::from(if d < 0 {
+                    KeyCode::Left
+                } else {
+                    KeyCode::Right
+                }));
+            }
             Hit::Reset => {
                 return Action::Reset;
             }
@@ -271,6 +300,7 @@ impl Editor {
         }
         let full = force
             || !self.synced
+            || (self.all && self.keyboard.colors != self.applied.colors)
             || self.keyboard.effect != self.applied.effect
             || self.keyboard.level != self.applied.level;
         let zones = self
@@ -282,6 +312,7 @@ impl Editor {
         let result = write_zones(transport, zones);
         if let Err(error) = result {
             self.keyboard = self.applied;
+            self.sync_hsv();
             self.synced = false;
             self.notify(Notice::Error, format!("Yazma hatası · {error}"));
             return false;
@@ -359,38 +390,42 @@ impl Editor {
                 self.key(k)
             }
             Event::Resize(..) => {
-                if let Some(start) = self.drag.take() {
+                if let Some((start, hsv, _)) = self.drag.take() {
                     self.keyboard = start;
+                    self.hsv = hsv;
                 }
                 return false;
             }
             Event::Mouse(m) => {
-                let hit = areas.and_then(|a| a.hit(m.column, m.row));
+                let Some(areas) = areas else { return false };
+                let hit = areas.hit(m.column, m.row);
                 match m.kind {
                     Down(Left) if m.modifiers.is_empty() => {
                         let Some(hit) = hit else { return false };
                         if self.hex.is_some() {
+                            if m.row == areas.hints[0].y {
+                                return false;
+                            }
                             match hit {
                                 Hit::Apply => self.key(KeyEvent::from(KeyCode::Enter)),
                                 Hit::Quit => Action::Quit,
                                 _ => return false,
                             }
                         } else {
-                            if matches!(hit, Hit::Color(_) | Hit::Level(_)) {
-                                self.drag = Some(before);
-                                self.dragging_level = matches!(hit, Hit::Level(_));
+                            if matches!(hit, Hit::Wheel(..) | Hit::Value(_) | Hit::Level(_)) {
+                                self.drag = Some((before, self.hsv, hit));
                             }
-                            self.click(hit)
+                            self.click(areas, hit)
                         }
                     }
                     Drag(Left) | Up(Left) if self.drag.is_some() => {
-                        if let Some(h) = hit
-                            && matches!(
-                                (self.dragging_level, h),
-                                (true, Hit::Level(_)) | (false, Hit::Color(_))
-                            )
-                        {
-                            self.click(h);
+                        let target = match self.drag.unwrap().2 {
+                            Hit::Wheel(..) => Some(Hit::Wheel(m.column, m.row)),
+                            Hit::Value(_) => Some(Hit::Value(m.column)),
+                            _ => hit.filter(|h| matches!(h, Hit::Level(_))),
+                        };
+                        if let Some(h) = target {
+                            self.click(areas, h);
                         }
                         if m.kind == Up(Left) {
                             self.drag = None;
@@ -413,6 +448,7 @@ impl Editor {
             Action::Reset => {
                 self.all = false;
                 self.keyboard = Keyboard::default();
+                self.sync_hsv();
                 self.apply(true, transport, directory);
             }
             Action::Apply if !committed_drag => {

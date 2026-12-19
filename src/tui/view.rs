@@ -76,15 +76,6 @@ pub(super) fn draw(f: &mut Frame, e: &Editor, status: &Result<Status, String>) {
     }
     keyboard(f, e, &l);
     controls(f, e, &l);
-    let hint = if e.hex.is_some() {
-        "RRGGBB   Enter onayla   Esc iptal   Backspace sil"
-    } else if e.rgb_edit && e.focus < 3 {
-        "↑↓ Kanal   ←→ ±8   Shift+←→ ±1   Tab Odak   x Hex   c Kopyala"
-    } else if e.focus == 3 {
-        "←→ Efekt değiştir   Tab Odak   Space Aç/Kapat"
-    } else {
-        "Tab Odak   ↑↓ Kanal / değer   Shift+←→ ±1   x Hex   c Kopyala"
-    };
     let ink = match e.notice {
         Notice::Info => TEXT,
         Notice::Error => Color::LightRed,
@@ -93,14 +84,45 @@ pub(super) fn draw(f: &mut Frame, e: &Editor, status: &Result<Status, String>) {
     f.render_widget(
         Paragraph::new(e.message.as_str())
             .fg(ink)
+            .bg(PANEL)
             .bold()
             .wrap(Wrap { trim: true }),
         l.message,
     );
-    f.render_widget(Line::from(hint).fg(MUTED), row(a, a.height - 2));
-    f.render_widget(Block::default().bg(PANEL), row(a, a.height - 1));
-    for (r, label) in l.hints.into_iter().zip(HINTS) {
-        f.render_widget(Line::from(label).centered().fg(TEXT).bg(EDGE), r);
+    let footer = row(a, a.height - 1);
+    f.render_widget(Block::default().bg(PANEL), footer);
+    if e.hex.is_some() {
+        f.render_widget(
+            Line::from("RRGGBB   Enter onayla   Esc iptal   Backspace sil")
+                .centered()
+                .fg(TEXT),
+            footer,
+        );
+    } else {
+        let mut labels = HINTS;
+        match e.focus {
+            3 => {
+                labels[1] = "↑↓ Efekt";
+                labels[2] = "←→ Efekt";
+            }
+            4 => {
+                labels[1] = "↑↓ Işık";
+                labels[2] = "←→ Işık";
+            }
+            _ if e.rgb_edit => labels[2] = "←→ ±8",
+            _ => {}
+        }
+        if a.width >= 128 && e.focus < 3 {
+            let extra = Rect::new(l.hints[7].right() + 1, footer.y, 11, 1);
+            f.render_widget(Line::from("Shift+←→ ±1").fg(MUTED), extra);
+            f.render_widget(
+                Line::from("c Kopyala").fg(MUTED),
+                Rect::new(l.hints[0].x - 11, footer.y, 10, 1),
+            );
+        }
+        for (r, label) in l.hints.into_iter().zip(labels) {
+            f.render_widget(Line::from(label).centered().fg(TEXT).bg(EDGE), r);
+        }
     }
 }
 
@@ -199,17 +221,17 @@ fn controls(f: &mut Frame, e: &Editor, l: &Areas) {
     };
     f.render_widget(Line::from(vec![badge, "  LED açık/kapalı".into()]), l.power);
     f.render_widget(
-        Line::from(if e.all {
-            "[x] Hepsini seç"
+        if e.all {
+            Line::from("[x] Hepsini seç").fg(ORANGE).bold()
         } else {
-            "[ ] Hepsini seç"
-        }),
+            Line::from("[ ] Hepsini seç")
+        },
         l.all,
     );
-    let heading = |r: Rect| Rect {
-        y: r.y - 1,
-        height: 1,
-        ..r
+    let section = |y, height, focus| {
+        let area = Rect::new(l.panel.x + 1, y - 1, l.panel.width - 2, height + 2);
+        let frame = Block::bordered().border_style(if e.focus == focus { FOCUS } else { EDGE });
+        (area, frame)
     };
     let name = if off { "EFEKT · Kapalı" } else { "EFEKT" };
     let title = if e.focus == 3 {
@@ -217,7 +239,8 @@ fn controls(f: &mut Frame, e: &Editor, l: &Areas) {
     } else {
         Line::from(name).fg(MUTED)
     };
-    f.render_widget(title, heading(l.effects[0]));
+    let (area, frame) = section(l.effects[0].y, l.effects.len() as u16, 3);
+    f.render_widget(frame.title(title), area);
     for (r, &(effect, name)) in l.effects.into_iter().zip(Effect::active()) {
         let mut line = Line::from(format!(" {name:<w$}", w = r.width as usize - 1));
         if e.keyboard.effect == effect {
@@ -227,39 +250,17 @@ fn controls(f: &mut Frame, e: &Editor, l: &Areas) {
         }
         f.render_widget(line, r);
     }
-    let color = e.keyboard.colors[e.zone];
-    f.render_widget(Line::from("RENK").fg(MUTED), heading(l.palette));
-    for y in 0..6 {
-        for x in 0..16 {
-            let c = swatch(x, y);
-            let cell = l.swatch_rect(x, y);
-            let [r, g, b] = c.channels().map(u32::from);
-            let contrast = if r * 3 + g * 6 + b > 1200 { BG } else { TEXT };
-            f.render_widget(
-                Paragraph::new(if c == color { "□" } else { "" })
-                    .centered()
-                    .fg(contrast)
-                    .bg(rgb(c)),
-                cell,
-            );
-        }
-    }
-    let hex = if let Some(s) = &e.hex {
-        format!("#{s:_<6} · Enter · Esc")
-    } else {
-        format!("#{color}   [x] Hex")
-    };
-    f.render_widget(
-        Line::from(vec!["  ".bg(rgb(color)), format!(" {hex}").fg(TEXT)]),
-        l.hex,
-    );
+    picker(f, e, l);
     let s = l.slider;
+    let (area, frame) = section(s.y, 1, 4);
+    f.render_widget(frame, area);
     let label = Rect::new(s.x - 12, s.y, 12, 1);
+    let title = Line::from("Parlaklık: [");
     f.render_widget(
         if e.focus == 4 {
-            Line::from("›Parlaklık [").fg(FOCUS).bold()
+            title.fg(FOCUS).bold()
         } else {
-            Line::from("Parlaklık: [").fg(TEXT)
+            title
         },
         label,
     );
@@ -285,4 +286,59 @@ fn controls(f: &mut Frame, e: &Editor, l: &Areas) {
         Line::from(format!("] {n}/2")),
         Rect::new(s.right(), s.y, 6, 1),
     );
+}
+
+fn contrast(c: Rgb) -> Color {
+    let [r, g, b] = c.channels().map(u32::from);
+    if r * 3 + g * 6 + b > 1200 { BG } else { TEXT }
+}
+
+fn picker(f: &mut Frame, e: &Editor, l: &Areas) {
+    let w = l.wheel;
+    let marker = l.marker(e.hsv);
+    for y in w.y..w.bottom() {
+        let py = 2 * (y - w.y);
+        for x in w.x..w.right() {
+            let pixel = |dy| l.pixel(x, py + dy).map_or(PANEL, |hsv| rgb(hsv.rgb()));
+            let cell = &mut f.buffer_mut()[(x, y)];
+            if (x, y) == marker {
+                let c = super::Hsv { v: 1., ..e.hsv }.rgb();
+                cell.set_symbol("○").set_fg(contrast(c)).set_bg(rgb(c));
+            } else {
+                cell.set_symbol("▀").set_fg(pixel(0)).set_bg(pixel(1));
+            }
+        }
+    }
+    let bar = l.value;
+    let cursor = bar.x + (e.hsv.v * f32::from(bar.width - 1)).round() as u16;
+    for x in bar.x..bar.right() {
+        let c = super::Hsv {
+            v: l.value_at(x),
+            ..e.hsv
+        }
+        .rgb();
+        f.buffer_mut()[(x, bar.y)]
+            .set_symbol(if x == cursor { "│" } else { " " })
+            .set_fg(contrast(c))
+            .set_bg(rgb(c));
+    }
+    let color = e.keyboard.colors[e.zone];
+    let hex = e
+        .hex
+        .as_ref()
+        .map_or_else(|| format!("#{color}"), |s| format!("#{s:_<6}"));
+    let field = l.hex;
+    f.render_widget(Block::default().bg(rgb(color)), Rect { y: w.y, ..field });
+    f.render_widget(Line::from(hex).bold(), field);
+    for (i, (name, n)) in ["R", "G", "B"]
+        .into_iter()
+        .zip(color.channels())
+        .enumerate()
+    {
+        f.render_widget(
+            Line::from(format!("{name}  {n:>3}")).fg(MUTED),
+            row(field, 2 + i as u16),
+        );
+    }
+    f.render_widget(Line::from("DEĞER").fg(MUTED), Rect { y: bar.y, ..field });
 }
