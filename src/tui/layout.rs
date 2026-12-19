@@ -1,5 +1,5 @@
 use super::hsv::Hsv;
-use crate::model::Effect;
+use crate::model::{Effect, Rgb};
 use ratatui::layout::{Position, Rect};
 
 pub(super) const MENU: [&str; 6] = [
@@ -49,6 +49,7 @@ pub(super) struct Areas {
     pub all: Rect,
     pub effects: [Rect; Effect::ACTIVE_COUNT],
     pub wheel: Rect,
+    aspect: f32,
     pub value: Rect,
     pub hex: Rect,
     pub slider: Rect,
@@ -69,7 +70,7 @@ fn thirds(r: Rect) -> [Rect; 3] {
     })
 }
 
-pub(super) fn areas(a: Rect) -> Option<Areas> {
+pub(super) fn areas(a: Rect, aspect: f32) -> Option<Areas> {
     if a.width < 100 || a.height < 30 {
         return None;
     }
@@ -79,13 +80,19 @@ pub(super) fn areas(a: Rect) -> Option<Areas> {
     } else {
         (a.width - 71).min(36)
     };
+    // Leave two columns on the left, a gap, seven hex digits and the border.
+    let columns = |rows: u16| (f32::from(rows) * aspect).round() as u16;
+    let panel_width = panel_width.max(columns(6) + 11);
     let panel = Rect::new(a.right() - panel_width, y, panel_width, a.height - 7);
     let x = a.x + 19;
     let w = panel.x - x - 1;
     let row = |dy| Rect::new(panel.x + 2, y + dy, panel.width - 4, 1);
-    let rows = (panel.height - 14).min((panel.width - 13) / 2).min(14);
+    let mut rows = (panel.height - 14).min(14);
+    while columns(rows) > panel.width - 11 {
+        rows -= 1;
+    }
     let gap = (panel.height - 14 - rows) / 3;
-    let wheel = Rect::new(panel.x + 2, y + 9 + 2 * gap, 2 * rows, rows);
+    let wheel = Rect::new(panel.x + 2, y + 9 + 2 * gap, columns(rows), rows);
     let hex = Rect::new(
         wheel.right() + 1,
         wheel.y + 1,
@@ -114,6 +121,7 @@ pub(super) fn areas(a: Rect) -> Option<Areas> {
         all: row(2),
         effects: std::array::from_fn(|i| row(4 + gap + i as u16)),
         wheel,
+        aspect,
         value: Rect::new(wheel.x, wheel.bottom(), wheel.width, 1),
         hex,
         slider: Rect::new(panel.x + 14, panel.bottom() - 3, panel.width - 22, 1),
@@ -124,56 +132,73 @@ pub(super) fn areas(a: Rect) -> Option<Areas> {
 }
 
 impl Areas {
-    // Half-pixel offsets keep the even-diameter disk symmetric.
-    fn offset(&self, x: u16, pixel_y: f32) -> (f32, f32) {
-        let r = f32::from(self.wheel.height);
+    // Coordinates are in cell widths. Row offsets ±0.25 sample the two half-blocks.
+    fn point(&self, x: u16, y: u16, row_offset: f32) -> (f32, f32) {
+        let w = self.wheel;
         (
-            f32::from(x) - f32::from(self.wheel.x) + 0.5 - r,
-            pixel_y + 0.5 - r,
+            f32::from(x) - f32::from(w.x) + 0.5 - f32::from(w.width) / 2.,
+            (f32::from(y) - f32::from(w.y) + 0.5 + row_offset - f32::from(w.height) / 2.)
+                * self.aspect,
         )
     }
 
-    pub fn pixel(&self, x: u16, pixel_y: u16) -> Option<Hsv> {
-        let (dx, dy) = self.offset(x, pixel_y.into());
-        let r = f32::from(self.wheel.height);
-        (dx.hypot(dy) <= r).then(|| {
-            let white = dx.abs() <= 0.5 && dy.abs() <= 0.5;
-            let base = Hsv {
-                h: 0.,
-                s: 0.,
-                v: 1.,
-            };
-            if white {
-                base
-            } else {
-                base.at_point(dx, dy, r - 0.5)
-            }
-        })
+    fn radius(&self) -> f32 {
+        f32::from(self.wheel.width) / 2.
     }
 
-    pub fn wheel_color(&self, hsv: Hsv, x: u16, y: u16) -> Hsv {
+    const WHITE: Hsv = Hsv {
+        h: 0.,
+        s: 0.,
+        v: 1.,
+    };
+
+    fn contains_center(&self, x: u16, y: u16) -> bool {
+        self.sample(Self::WHITE, x, y, 0.).1
+    }
+
+    fn sample(&self, hsv: Hsv, x: u16, y: u16, offset: f32) -> (Hsv, bool) {
+        let (dx, dy) = self.point(x, y, offset);
+        let inside = dx.hypot(dy) <= self.radius();
         let w = self.wheel;
-        let (dx, dy) = self.offset(x, 2. * (f32::from(y) - f32::from(w.y)) + 0.5);
-        let dx = if dx.abs() <= 0.5 { 0. } else { dx };
-        // The terminal reports a row, not a half-block. Snap the center
-        // to white and sample the outer pixel along the top and bottom.
-        let dy = if y == w.y + w.height / 2 {
-            0.
-        } else if y == w.y || y == w.bottom() - 1 {
-            dy + 0.5 * dy.signum()
+        // On even grids reserve just one of the tied nearest cells for white.
+        let color = if offset == 0. && (x, y) == (w.x + w.width / 2, w.y + w.height / 2) {
+            Hsv { s: 0., ..hsv }
         } else {
-            dy
+            hsv.at_point(dx, dy, self.radius() - 0.5)
         };
-        hsv.at_point(dx, dy, f32::from(w.height) - 0.5)
+        (color, inside)
+    }
+
+    pub fn pixels(&self, x: u16, y: u16) -> [Option<Rgb>; 2] {
+        let base = Self::WHITE;
+        let (center, inside) = self.sample(base, x, y, 0.);
+        let halves = [-0.25, 0.25].map(|offset| self.sample(base, x, y, offset));
+        if inside {
+            center.halves(halves[0].0, halves[1].0).map(Some)
+        } else {
+            // A non-selectable cell may still contain a sliver of the rim.
+            halves.map(|(color, visible)| visible.then(|| color.rgb()))
+        }
+    }
+
+    pub fn wheel_color(&self, mut hsv: Hsv, x: u16, y: u16) -> Hsv {
+        if hsv.v == 0. {
+            hsv.v = 1.;
+        }
+        self.sample(hsv, x, y, 0.).0
     }
 
     pub fn marker(&self, hsv: Hsv) -> (u16, u16) {
         let w = self.wheel;
-        let r = f32::from(w.height);
-        let d = hsv.s * (r - 0.5);
+        let d = hsv.s * (self.radius() - 0.5);
+        let nearest = |size: u16, delta: f32| {
+            (f32::from(size) / 2. - 0.5 + delta)
+                .round()
+                .clamp(0., f32::from(size - 1)) as u16
+        };
         (
-            w.x + (r + d * hsv.h.cos()) as u16,
-            w.y + ((r + d * hsv.h.sin()) / 2.) as u16,
+            w.x + nearest(w.width, d * hsv.h.cos()),
+            w.y + nearest(w.height, d * hsv.h.sin() / self.aspect),
         )
     }
 
@@ -196,9 +221,7 @@ impl Areas {
             }
         }
         if inside(&self.wheel) {
-            let py = 2 * (y - self.wheel.y);
-            return (self.pixel(x, py).is_some() || self.pixel(x, py + 1).is_some())
-                .then_some(Wheel(x, y));
+            return self.contains_center(x, y).then_some(Wheel(x, y));
         }
         if inside(&self.value) {
             return Some(Value(x));

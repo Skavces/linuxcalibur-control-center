@@ -489,6 +489,30 @@ impl Editor {
     }
 }
 
+fn cell_aspect(
+    size: Option<&crossterm::terminal::WindowSize>,
+    override_value: Option<&str>,
+) -> f32 {
+    let valid = |n: &f32| (1.2..=3.5).contains(n);
+    override_value
+        .and_then(|s| s.trim().parse().ok())
+        .filter(valid)
+        .or_else(|| {
+            let s = size?;
+            let height = f32::from(s.height) / f32::from(s.rows);
+            let width = f32::from(s.width) / f32::from(s.columns);
+            Some(height / width).filter(valid)
+        })
+        .unwrap_or(2.)
+}
+
+fn terminal_aspect() -> f32 {
+    cell_aspect(
+        crossterm::terminal::window_size().ok().as_ref(),
+        std::env::var("EXCALIBUR_CELL_ASPECT").ok().as_deref(),
+    )
+}
+
 fn restore() -> io::Result<()> {
     let raw = disable_raw_mode();
     let screen = execute!(
@@ -513,6 +537,8 @@ pub fn run(transport: &mut dyn Transport, directory: &Path) -> Result<(), String
         execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(io::stdout()))?;
+        let mut measured_area = None;
+        let mut aspect = 2.;
         let interval = Duration::from_secs(2);
         let mut status = transport.status();
         let mut next = Instant::now() + interval;
@@ -523,7 +549,14 @@ pub fn run(transport: &mut dyn Transport, directory: &Path) -> Result<(), String
             }
             editor.flush_due(Instant::now(), transport, directory);
             let area = terminal
-                .draw(|frame| view::draw(frame, &editor, &status))?
+                .draw(|frame| {
+                    // A backend can notice a changed size before a Resize event arrives.
+                    if measured_area != Some(frame.area()) {
+                        aspect = terminal_aspect();
+                        measured_area = Some(frame.area());
+                    }
+                    view::draw(frame, &editor, &status, aspect)
+                })?
                 .area;
             let wake = editor.wake(next);
             while Instant::now() < wake
@@ -533,7 +566,15 @@ pub fn run(transport: &mut dyn Transport, directory: &Path) -> Result<(), String
                 if matches!(input,Event::Mouse(m) if m.kind==MouseEventKind::Moved) {
                     continue;
                 }
-                if editor.handle(input, layout::areas(area).as_ref(), transport, directory) {
+                if matches!(input, Event::Resize(..)) {
+                    measured_area = None;
+                }
+                if editor.handle(
+                    input,
+                    layout::areas(area, aspect).as_ref(),
+                    transport,
+                    directory,
+                ) {
                     return Ok(());
                 }
                 break;

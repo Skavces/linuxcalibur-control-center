@@ -54,6 +54,22 @@ impl Hsv {
         Rgb::from_channels(channels.map(|n| ((n + self.v - c) * 255.).round() as u8))
     }
 
+    // Keep the half-block gradient, but center it on the selectable RGB.
+    // Limit each channel symmetrically so clipping cannot shift the mean.
+    pub fn halves(self, top: Self, bottom: Self) -> [Rgb; 2] {
+        let center = self.rgb().channels().map(i16::from);
+        let top = top.rgb().channels().map(i16::from);
+        let bottom = bottom.rgb().channels().map(i16::from);
+        [1, -1].map(|sign| {
+            Rgb::from_channels(std::array::from_fn(|i| {
+                let c = center[i];
+                let limit = c.min(255 - c);
+                let delta = ((top[i] - bottom[i]) / 2).clamp(-limit, limit);
+                (c + sign * delta) as u8
+            }))
+        })
+    }
+
     pub fn at_point(self, dx: f32, dy: f32, radius: f32) -> Self {
         let distance = dx.hypot(dy);
         Self {

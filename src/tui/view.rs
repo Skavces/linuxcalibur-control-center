@@ -26,12 +26,13 @@ fn row(r: Rect, dy: u16) -> Rect {
     Rect::new(r.x, r.y + dy, r.width, 1)
 }
 
-pub(super) fn draw(f: &mut Frame, e: &Editor, status: &Result<Status, String>) {
+pub(super) fn draw(f: &mut Frame, e: &Editor, status: &Result<Status, String>, aspect: f32) {
     let a = f.area();
     f.render_widget(Block::default().bg(BG).fg(TEXT), a);
-    let Some(l) = areas(a) else {
+    let Some(l) = areas(a, aspect) else {
         f.render_widget(
-            Paragraph::new("Terminali en az 100 × 30 yapın. Ctrl-C çıkış").wrap(Wrap::default()),
+            Paragraph::new("Terminali en az 100 × 30 yapın.\nq veya Ctrl-C ile çıkış")
+                .wrap(Wrap::default()),
             a,
         );
         return;
@@ -297,15 +298,14 @@ fn picker(f: &mut Frame, e: &Editor, l: &Areas) {
     let w = l.wheel;
     let marker = l.marker(e.hsv);
     for y in w.y..w.bottom() {
-        let py = 2 * (y - w.y);
         for x in w.x..w.right() {
-            let pixel = |dy| l.pixel(x, py + dy).map_or(PANEL, |hsv| rgb(hsv.rgb()));
             let cell = &mut f.buffer_mut()[(x, y)];
             if (x, y) == marker {
-                let c = super::Hsv { v: 1., ..e.hsv }.rgb();
+                let c = l.wheel_color(super::Hsv { v: 1., ..e.hsv }, x, y).rgb();
                 cell.set_symbol("○").set_fg(contrast(c)).set_bg(rgb(c));
             } else {
-                cell.set_symbol("▀").set_fg(pixel(0)).set_bg(pixel(1));
+                let [top, bottom] = l.pixels(x, y).map(|c| c.map_or(PANEL, rgb));
+                cell.set_symbol("▀").set_fg(top).set_bg(bottom);
             }
         }
     }

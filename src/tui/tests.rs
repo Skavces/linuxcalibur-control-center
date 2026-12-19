@@ -12,7 +12,7 @@ use ratatui::{Terminal, backend::TestBackend};
 use std::fs;
 
 fn screen() -> Areas {
-    layout::areas(Rect::new(0, 0, 100, 30)).unwrap()
+    layout::areas(Rect::new(0, 0, 100, 30), 2.).unwrap()
 }
 impl Editor {
     fn press(&mut self, k: KeyEvent, t: &mut dyn Transport, d: &Path) -> bool {
@@ -208,7 +208,9 @@ fn unreadable_state_loads_defaults_in_tui_and_prevents_cli_apply() {
             )
         );
 
-        terminal.draw(|f| view::draw(f, &editor, &status)).unwrap();
+        terminal
+            .draw(|f| view::draw(f, &editor, &status, 2.))
+            .unwrap();
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer[(0, 26)].fg, ratatui::style::Color::LightRed);
         let footer = buffer
@@ -352,7 +354,9 @@ fn render_status_and_sensor_failure() {
             (Fake::default().status(), "43 °C"),
             (Err("test".into()), "Sensör: test"),
         ] {
-            terminal.draw(|f| view::draw(f, &editor, &status)).unwrap();
+            terminal
+                .draw(|f| view::draw(f, &editor, &status, 2.))
+                .unwrap();
             let text: String = terminal
                 .backend()
                 .buffer()
@@ -360,7 +364,7 @@ fn render_status_and_sensor_failure() {
                 .iter()
                 .map(|c| c.symbol())
                 .collect();
-            let areas = layout::areas(Rect::new(0, 0, width, height)).unwrap();
+            let areas = layout::areas(Rect::new(0, 0, width, height), 2.).unwrap();
             let buffer = terminal.backend().buffer();
             let p = areas.wheel;
             let center = (p.x + p.width / 2, p.y + p.height / 2);
@@ -368,17 +372,14 @@ fn render_status_and_sensor_failure() {
             assert_eq!(buffer[center].fg, ratatui::style::Color::Rgb(255, 255, 255));
             for x in p.x..p.right() {
                 for y in p.y..p.bottom() {
-                    let py = 2 * (y - p.y);
                     let cell = &buffer[(x, y)];
                     if (x, y) == areas.marker(editor.hsv) {
                         assert_eq!(cell.symbol(), "○");
                         continue;
                     }
                     assert_eq!(cell.symbol(), "▀");
-                    for (dy, ink) in [(0, cell.fg), (1, cell.bg)] {
-                        let [r, g, b] = areas
-                            .pixel(x, py + dy)
-                            .map_or([24, 27, 33], |h| h.rgb().channels());
+                    for (pixel, ink) in areas.pixels(x, y).into_iter().zip([cell.fg, cell.bg]) {
+                        let [r, g, b] = pixel.map_or([24, 27, 33], |c| c.channels());
                         assert_eq!(ink, ratatui::style::Color::Rgb(r, g, b));
                     }
                 }
@@ -417,7 +418,7 @@ fn render_status_and_sensor_failure() {
 fn small_terminal_shows_resize_hint() {
     let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
     terminal
-        .draw(|f| view::draw(f, &Editor::default(), &Fake::default().status()))
+        .draw(|f| view::draw(f, &Editor::default(), &Fake::default().status(), 2.))
         .unwrap();
     let text: String = terminal
         .backend()
@@ -427,6 +428,13 @@ fn small_terminal_shows_resize_hint() {
         .map(|c| c.symbol())
         .collect();
     assert!(text.contains("100 × 30"));
+    assert!(text.contains("q veya Ctrl-C ile çıkış"));
+    assert!(Editor::default().handle(
+        Event::Key(key(Char('q'))),
+        None,
+        &mut Fake::default(),
+        &TempDir::new().0
+    ));
 }
 
 fn mouse(kind: MouseEventKind, x: u16, y: u16) -> Event {
@@ -731,7 +739,7 @@ fn select_all_reports_scope_and_reset_clears_it() {
 #[test]
 fn brightness_hit_area_spans_label_and_value() {
     for w in [100, 128] {
-        let l = layout::areas(Rect::new(0, 0, w, 30)).unwrap();
+        let l = layout::areas(Rect::new(0, 0, w, 30), 2.).unwrap();
         let s = l.slider;
         for y in s.y - 1..=s.y + 1 {
             for x in l.panel.x + 1..l.panel.right() - 1 {
@@ -758,7 +766,7 @@ fn compact_screen_keeps_focus_messages_and_hex_visible() {
     for focus in [0, 3, 4] {
         e.focus = focus;
         terminal
-            .draw(|f| view::draw(f, &e, &Fake::default().status()))
+            .draw(|f| view::draw(f, &e, &Fake::default().status(), 2.))
             .unwrap();
         let b = terminal.backend().buffer();
         let marker = match focus {
@@ -783,7 +791,7 @@ fn compact_screen_keeps_focus_messages_and_hex_visible() {
     e.click(&screen(), Hit::Disabled);
     e.key(key(Char('x')));
     terminal
-        .draw(|f| view::draw(f, &e, &Fake::default().status()))
+        .draw(|f| view::draw(f, &e, &Fake::default().status(), 2.))
         .unwrap();
     let b = terminal.backend().buffer();
     let text: String = b.content().iter().map(|c| c.symbol()).collect();
@@ -827,7 +835,7 @@ fn hsv_round_trip_and_gray_preserves_hue() {
 #[test]
 fn wheel_geometry_and_value_endpoints() {
     for (width, height) in [(100, 30), (140, 40), (101, 31), (100, 60), (140, 30)] {
-        let l = layout::areas(Rect::new(0, 0, width, height)).unwrap();
+        let l = layout::areas(Rect::new(0, 0, width, height), 2.).unwrap();
         let w = l.wheel;
         assert_eq!(w.width, 2 * w.height);
         assert!((6..=14).contains(&w.height));
@@ -933,4 +941,111 @@ fn select_all_writes_in_order_even_when_first_zone_already_matches() {
     );
     assert_eq!(zones(&f), [5, 4, 3]);
     assert_eq!(e.keyboard.colors, [Rgb::from_channels([255, 0, 0]); 3]);
+}
+
+#[test]
+fn cell_aspect_uses_valid_override_then_pixels_then_default() {
+    use crossterm::terminal::WindowSize;
+    let size = |width, height| {
+        Some(WindowSize {
+            columns: 100,
+            rows: 30,
+            width,
+            height,
+        })
+    };
+    let measured = size(1000, 708);
+    assert!((cell_aspect(measured.as_ref(), None) - 2.36).abs() < 0.0001);
+    assert_eq!(cell_aspect(size(1000, 600).as_ref(), None), 2.);
+    for invalid in [
+        None,
+        size(0, 600),
+        size(1000, 0),
+        size(1000, 300),
+        size(1000, 1200),
+    ] {
+        assert_eq!(cell_aspect(invalid.as_ref(), None), 2.);
+        assert_eq!(cell_aspect(invalid.as_ref(), Some("2.36")), 2.36);
+    }
+    assert_eq!(cell_aspect(measured.as_ref(), Some("1.8")), 1.8);
+    for bad in ["NaN", "abc", "1.19", "3.51"] {
+        assert_eq!(
+            cell_aspect(measured.as_ref(), Some(bad)),
+            cell_aspect(measured.as_ref(), None)
+        );
+    }
+}
+
+#[test]
+fn wheel_cells_round_trip_through_the_rendered_colors() {
+    use ratatui::style::Color;
+    let channels = |color| match color {
+        Color::Rgb(r, g, b) => [r, g, b].map(u16::from),
+        _ => panic!("expected RGB"),
+    };
+    for aspect in [1.2, 2., 2.36, 3.5] {
+        for (width, height) in [(100, 30), (140, 40)] {
+            let screen = Rect::new(0, 0, width, height);
+            let l = layout::areas(screen, aspect).unwrap();
+            let w = l.wheel;
+            assert!((6..=14).contains(&w.height));
+            assert_eq!(screen.intersection(l.panel), l.panel);
+            assert_eq!(l.panel.intersection(w), w);
+            assert!(l.hex.width >= 7 && l.hex.x > w.right());
+            assert!(l.value.y < l.slider.y - 1);
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let mut e = Editor::default();
+            let status = Fake::default().status();
+            terminal
+                .draw(|f| view::draw(f, &e, &status, aspect))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut bounds = None::<Rect>;
+            for y in w.y..w.bottom() {
+                for x in w.x..w.right() {
+                    let cell = &buffer[(x, y)];
+                    let panel = Color::Rgb(24, 27, 33);
+                    if cell.fg != panel || cell.bg != panel {
+                        let r = Rect::new(x, y, 1, 1);
+                        bounds = Some(bounds.map_or(r, |b| b.union(r)));
+                    }
+                    let dx = f32::from(x - w.x) + 0.5 - f32::from(w.width) / 2.;
+                    let dy = (f32::from(y - w.y) + 0.5 - f32::from(w.height) / 2.) * aspect;
+                    let inside = dx.hypot(dy) <= f32::from(w.width) / 2.;
+                    let hit = l.hit(x, y);
+                    assert_eq!(hit, inside.then_some(Hit::Wheel(x, y)));
+                    if !inside {
+                        continue;
+                    }
+                    e.click(&l, hit.unwrap());
+                    assert_eq!(l.marker(e.hsv), (x, y), "{aspect} {w:?}");
+                    let selected = e.keyboard.colors[0].channels().map(u16::from);
+                    let top = channels(cell.fg);
+                    let bottom = channels(cell.bg);
+                    for i in 0..3 {
+                        let shown = if cell.symbol() == "○" {
+                            bottom[i]
+                        } else {
+                            (top[i] + bottom[i]) / 2
+                        };
+                        assert!(
+                            selected[i].abs_diff(shown) <= 1,
+                            "{aspect} {w:?} {x} {y} {selected:?} {shown}"
+                        );
+                    }
+                }
+            }
+            let b = bounds.unwrap();
+            assert!((f32::from(b.width) - aspect * f32::from(b.height)).abs() <= 1.);
+            let center = (w.x + w.width / 2, w.y + w.height / 2);
+            e.pick(Hsv { v: 0., ..e.hsv });
+            e.click(&l, l.hit(center.0, center.1).unwrap());
+            assert_eq!(e.hsv.v, 1.);
+            assert_eq!(e.keyboard.colors[0].channels(), [255; 3]);
+            terminal
+                .draw(|f| view::draw(f, &e, &status, aspect))
+                .unwrap();
+            assert_eq!(terminal.backend().buffer()[center].symbol(), "○");
+        }
+    }
 }
