@@ -44,6 +44,26 @@ fn focus_and_exit() {
 }
 
 #[test]
+fn shutdown_flag_flushes_pending_keyboard_edit() {
+    let dir = TempDir::new();
+    let mut fake = Fake::default();
+    let mut editor = Editor::default();
+    let shutdown = AtomicBool::new(false);
+
+    assert!(!editor.press(KeyEvent::new(Left, KeyModifiers::SHIFT), &mut fake, &dir.0));
+    assert!(editor.deadline.is_some());
+    assert!(!editor.quit_if_signaled(&shutdown, &mut fake, &dir.0));
+    assert!(fake.writes().is_empty());
+
+    shutdown.store(true, Ordering::Relaxed);
+    assert!(editor.quit_if_signaled(&shutdown, &mut fake, &dir.0));
+    assert!(editor.deadline.is_none());
+    assert!(editor.exit_error.is_none());
+    assert_eq!(zones(&fake), [5, 4, 3]);
+    assert_eq!(State::keyboard(&dir.0).unwrap(), editor.keyboard);
+}
+
+#[test]
 fn channels_and_steps() {
     let mut e = Editor::default();
     e.key(key(Right));

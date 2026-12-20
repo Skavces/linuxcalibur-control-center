@@ -22,9 +22,14 @@ use crossterm::{
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
+use signal_hook::consts::SIGTERM;
 use std::{
     io, panic,
     path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -661,9 +666,7 @@ impl Editor {
                 }
             }
             Action::Quit => {
-                if !self.apply(false, transport, directory) {
-                    self.exit_error = Some(self.message.clone());
-                }
+                self.flush_on_exit(transport, directory);
                 return true;
             }
             Action::Reset => {
@@ -688,6 +691,26 @@ impl Editor {
             _ => {}
         }
         false
+    }
+
+    fn flush_on_exit(&mut self, transport: &mut dyn Transport, directory: &Path) {
+        self.drag = None;
+        if !self.apply(false, transport, directory) {
+            self.exit_error = Some(self.message.clone());
+        }
+    }
+
+    fn quit_if_signaled(
+        &mut self,
+        shutdown: &AtomicBool,
+        transport: &mut dyn Transport,
+        directory: &Path,
+    ) -> bool {
+        if !shutdown.load(Ordering::Relaxed) {
+            return false;
+        }
+        self.flush_on_exit(transport, directory);
+        true
     }
 
     fn flush_due(&mut self, now: Instant, transport: &mut dyn Transport, directory: &Path) {
@@ -746,10 +769,15 @@ fn restore() -> io::Result<()> {
 }
 
 pub fn run(transport: &mut dyn Transport, directory: &Path) -> Result<(), String> {
+    let shutdown = Arc::new(AtomicBool::new(false));
+    // SIGHUP is left at its default: on a hung-up tty crossterm's poll never returns,
+    // so a flag handler would orphan the process instead of letting it die.
+    let term = signal_hook::flag::register(SIGTERM, Arc::clone(&shutdown))
+        .map_err(|error| format!("SIGTERM işleyicisi kaydedilemedi: {error}"))?;
     let mut editor = Editor::load(directory);
     let icons = icons::Icons::select(std::env::var("EXCALIBUR_ICONS").ok().as_deref());
-    let previous = std::sync::Arc::new(panic::take_hook());
-    let on_panic = std::sync::Arc::clone(&previous);
+    let previous = Arc::new(panic::take_hook());
+    let on_panic = Arc::clone(&previous);
     panic::set_hook(Box::new(move |info| {
         let _ = restore();
         on_panic(info);
@@ -765,6 +793,9 @@ pub fn run(transport: &mut dyn Transport, directory: &Path) -> Result<(), String
         let mut status = transport.status();
         let mut next = Instant::now() + interval;
         loop {
+            if editor.quit_if_signaled(&shutdown, transport, directory) {
+                return Ok(());
+            }
             if Instant::now() >= next {
                 status = transport.status();
                 next = Instant::now() + interval;
@@ -781,9 +812,18 @@ pub fn run(transport: &mut dyn Transport, directory: &Path) -> Result<(), String
                 })?
                 .area;
             let wake = editor.wake(next);
-            while Instant::now() < wake
-                && event::poll(wake.saturating_duration_since(Instant::now()))?
-            {
+            while Instant::now() < wake {
+                // Recheck signals without advancing the next redraw or status read.
+                let timeout = wake
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(200));
+                let ready = event::poll(timeout);
+                if editor.quit_if_signaled(&shutdown, transport, directory) {
+                    return Ok(());
+                }
+                if !ready? {
+                    continue;
+                }
                 let input = event::read()?;
                 if matches!(input,Event::Mouse(m) if m.kind==MouseEventKind::Moved) {
                     continue;
@@ -805,6 +845,7 @@ pub fn run(transport: &mut dyn Transport, directory: &Path) -> Result<(), String
     })();
     let restored = restore();
     panic::set_hook(Box::new(move |info| previous(info)));
+    signal_hook::low_level::unregister(term);
     result
         .and(restored)
         .map_err(|error| format!("Terminal hatası: {error}"))?;
