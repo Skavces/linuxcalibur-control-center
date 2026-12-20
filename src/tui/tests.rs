@@ -833,7 +833,7 @@ fn compact_screen_keeps_focus_messages_and_hex_visible() {
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
     let mut e = Editor::default();
     let l = screen();
-    assert!(l.keys.iter().all(|r| r.width >= 11));
+    assert!(l.keys.iter().zip(l.columns).all(|(r, n)| r.width >= 3 * n));
     for focus in [0, 3, 4] {
         e.focus = focus;
         terminal
@@ -1624,7 +1624,10 @@ fn icon_modes_and_rendered_fallbacks() {
                 );
             }
         } else {
-            assert!(text.contains("S Kaydet · N Yeniden adlandır · Del Sil · 1-9 Hızlı geçiş"));
+            let d = icons.separator;
+            assert!(text.contains(&format!(
+                "S Kaydet {d} N Yeniden adlandır {d} Del Sil {d} 1-9 Hızlı geçiş"
+            )));
         }
     }
 }
@@ -1840,5 +1843,98 @@ fn wheel_edge_has_only_background_hue_or_annulus_and_marker_is_centered() {
             }
         }
         assert!(ring_pixels > usize::from(w.width) * 2);
+    }
+}
+
+#[test]
+fn effect_and_brightness_focus_highlight_the_controls() {
+    use ratatui::style::{Color, Modifier};
+    let l = screen();
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let mut e = Editor::default();
+    for focus in 0..=4 {
+        terminal
+            .draw(|f| {
+                view::draw(
+                    f,
+                    &e,
+                    &Fake::default().status(),
+                    2.,
+                    icons::Icons::select(None),
+                )
+            })
+            .unwrap();
+        let b = terminal.backend().buffer();
+        for (target, r) in [(3, l.effects[0]), (4, l.slider)] {
+            let cell = &b[(r.x, r.y)];
+            assert_eq!(cell.bg == Color::Rgb(18, 47, 55), focus == target);
+            if focus == target {
+                assert!(cell.modifier.contains(Modifier::BOLD));
+            }
+        }
+        e.key(key(Tab));
+    }
+}
+
+#[test]
+fn rendered_key_columns_are_balanced_and_match_zone_hits() {
+    for (w, h) in [(100, 30), (101, 31), (120, 40), (140, 40), (140, 30)] {
+        let l = layout::areas(Rect::new(0, 0, w, h), 2.).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|f| {
+                view::draw(
+                    f,
+                    &Editor::default(),
+                    &Fake::default().status(),
+                    2.,
+                    icons::Icons::select(None),
+                )
+            })
+            .unwrap();
+        let b = terminal.backend().buffer();
+        // The top row has no merged keys.
+        let mut widths = Vec::new();
+        for (i, r) in l.keys.into_iter().enumerate() {
+            let mut start = r.x;
+            for x in r.x..r.right() {
+                assert_eq!(l.hit(x, r.y), Some(Hit::Zone(i)));
+                if b[(x, r.y)].symbol() == "┐" {
+                    assert_eq!(b[(start, r.y)].symbol(), "┌");
+                    widths.push(x + 1 - start);
+                    start = x + 1;
+                }
+            }
+            assert_eq!(start, r.right());
+        }
+        assert_eq!(widths.len(), usize::from(l.columns.iter().sum::<u16>()));
+        assert!(*widths.iter().min().unwrap() >= 3);
+        assert!(
+            widths.iter().max().unwrap() - widths.iter().min().unwrap() <= 1,
+            "{w}x{h} {widths:?}"
+        );
+    }
+}
+
+#[test]
+fn unicode_icons_are_single_cell() {
+    let i = icons::Icons::select(Some("unicode"));
+    for glyph in i.effects.into_iter().chain([
+        i.led,
+        i.palette,
+        i.add,
+        i.logo,
+        i.temperature,
+        i.fan,
+        i.dot,
+        i.accent,
+        i.separator,
+    ]) {
+        assert_eq!(
+            ratatui::text::Span::raw(glyph.to_string()).width(),
+            1,
+            "{glyph}"
+        );
+        assert!(!matches!(glyph, '♨' | '✣'));
     }
 }

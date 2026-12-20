@@ -13,6 +13,7 @@ const EDGE: Color = Color::Rgb(135, 140, 149);
 const TEXT: Color = Color::Rgb(231, 235, 240);
 const MUTED: Color = Color::Rgb(174, 180, 190);
 const FOCUS: Color = Color::Rgb(83, 222, 244);
+const FOCUS_BG: Color = Color::Rgb(18, 47, 55);
 const ORANGE: Color = Color::Rgb(255, 138, 30);
 const AMBER: Color = Color::Rgb(58, 33, 8);
 const DIM: Color = Color::Rgb(111, 119, 133);
@@ -32,7 +33,8 @@ fn frame(color: Color) -> Block<'static> {
         .border_style(color)
 }
 fn rule(f: &mut Frame, r: Rect, color: Color) {
-    f.render_widget(Line::from("─".repeat(r.width.into())).fg(color), r);
+    let stroke = if color == FOCUS { "━" } else { "─" };
+    f.render_widget(Line::from(stroke.repeat(r.width.into())).fg(color), r);
 }
 
 pub(super) fn draw(
@@ -134,7 +136,7 @@ fn sidebar(f: &mut Frame, e: &Editor, l: &Areas, icons: Icons) {
         };
         let mut item = Paragraph::new(label).fg(ink);
         if selected {
-            item = item.bg(Color::Rgb(18, 47, 55)).bold();
+            item = item.bg(FOCUS_BG).bold();
         }
         f.render_widget(item, r);
     }
@@ -308,7 +310,8 @@ fn controls(f: &mut Frame, e: &Editor, l: &Areas, icons: Icons) {
         };
         f.render_widget(Line::from(vec![badge, format!(" {name}").into()]), r);
     }
-    let accent = if e.focus == 3 { FOCUS } else { EDGE };
+    let focused = e.focus == 3;
+    let accent = if focused { FOCUS } else { EDGE };
     rule(
         f,
         Rect {
@@ -334,7 +337,11 @@ fn controls(f: &mut Frame, e: &Editor, l: &Areas, icons: Icons) {
         let (first, last) = name.split_once(' ').unwrap_or((name, ""));
         let mut tile = Paragraph::new(format!("{icon} \n{first}\n{last}")).centered();
         tile = if e.keyboard.effect == effect {
-            tile.bg(AMBER).fg(ORANGE).bold()
+            if focused {
+                tile.bg(FOCUS_BG).fg(FOCUS).bold()
+            } else {
+                tile.bg(AMBER).fg(ORANGE).bold()
+            }
         } else if off {
             tile.fg(DIM)
         } else {
@@ -356,22 +363,23 @@ fn controls(f: &mut Frame, e: &Editor, l: &Areas, icons: Icons) {
     let s = l.slider;
     let stop = l.stops()[n];
     let label = "Parlaklık: [";
+    let bar = Line::from(vec![
+        label.into(),
+        format!("{}{}", "━".repeat((stop - s.x).into()), icons.dot).fg(if off {
+            DIM
+        } else {
+            ORANGE
+        }),
+        "─".repeat((s.right() - 1 - stop).into()).fg(MUTED),
+        "] ".into(),
+        format!("{}%", [33, 67, 100][n]).fg(ORANGE).bold(),
+    ]);
     f.render_widget(
-        Line::from(vec![
-            if focused {
-                label.fg(FOCUS).bold()
-            } else {
-                label.into()
-            },
-            format!("{}{}", "━".repeat((stop - s.x).into()), icons.dot).fg(if off {
-                DIM
-            } else {
-                ORANGE
-            }),
-            "─".repeat((s.right() - 1 - stop).into()).fg(MUTED),
-            "] ".into(),
-            format!("{}%", [33, 67, 100][n]).fg(ORANGE).bold(),
-        ]),
+        if focused {
+            bar.fg(FOCUS).bg(FOCUS_BG).bold()
+        } else {
+            bar
+        },
         l.brightness,
     );
 }

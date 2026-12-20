@@ -41,14 +41,16 @@ impl Icons {
         match mode {
             Some("ascii") => Self::ASCII,
             Some("unicode") => Self {
-                effects: ['☼', '≈', '⇄', '∿'],
+                effects: ['☼', '≋', '⇄', '∿'],
                 led: '◉',
-                palette: '◆',
+                palette: '⋄',
                 add: '+',
-                logo: '▼',
-                temperature: '♨',
-                fan: '✣',
-                ..Self::NERD
+                logo: '▾',
+                temperature: 'T',
+                fan: 'F',
+                dot: '∙',
+                accent: '❘',
+                separator: '⋅',
             },
             _ => Self::NERD,
         }

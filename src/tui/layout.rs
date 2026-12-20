@@ -58,18 +58,6 @@ pub(super) struct Areas {
     pub message: Rect,
 }
 
-fn thirds(r: Rect) -> [Rect; 3] {
-    std::array::from_fn(|i| {
-        let x = r.x + r.width / 3 * i as u16;
-        Rect::new(
-            x,
-            r.y,
-            if i == 2 { r.right() - x } else { r.width / 3 },
-            r.height,
-        )
-    })
-}
-
 pub(super) fn areas(a: Rect, aspect: f32) -> Option<Areas> {
     if a.width < 100 || a.height < 30 {
         return None;
@@ -99,12 +87,18 @@ pub(super) fn areas(a: Rect, aspect: f32) -> Option<Areas> {
     );
     // Reserve 12 key rows, two bezel rows, deck borders and a touchpad.
     let lid_height = (body_h.saturating_sub(21)).clamp(1, 3);
-    let keys = thirds(Rect::new(
-        laptop.x + 2,
-        laptop.y + lid_height + 2,
-        width,
-        12,
-    ));
+    // Split at column boundaries so drawing and hit testing share the same zones.
+    let mut column = 0;
+    let keys = columns.map(|n| {
+        let start = width * column / count;
+        column += n;
+        Rect::new(
+            laptop.x + 2 + start,
+            laptop.y + lid_height + 2,
+            width * column / count - start,
+            12,
+        )
+    });
 
     // Seven rows above the ring, five below. Leave a half-cell rim at each pole.
     let columns_for = |rows: u16| (f32::from(rows) * aspect).round() as u16;
