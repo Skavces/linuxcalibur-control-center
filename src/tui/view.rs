@@ -1,10 +1,12 @@
-use super::{Editor, Notice, icons::Icons, layout::*};
+use super::{Editor, Notice, Page, icons::Icons, layout::*};
 use crate::model::{Effect, PowerMode, Rgb, Status};
 use ratatui::{
     Frame,
     layout::Rect,
     style::{Color, Stylize},
+    symbols::Marker,
     text::Line,
+    widgets::canvas::{Canvas, Circle, Line as Stroke},
     widgets::{Block, BorderType, Paragraph, Wrap},
 };
 
@@ -44,9 +46,56 @@ pub(super) fn draw(
     aspect: f32,
     icons: Icons,
 ) {
+    draw_page(f, e, status, aspect, icons);
+    if icons == Icons::ASCII {
+        // Keep cell coordinates (including the LED wheel) identical in every icon mode.
+        for cell in f.buffer_mut().content.iter_mut() {
+            if cell.symbol().is_ascii() {
+                continue;
+            }
+            let ch = match cell.symbol().chars().next().unwrap_or(' ') {
+                'ı' => 'i',
+                'İ' => 'I',
+                'ş' => 's',
+                'Ş' => 'S',
+                'ğ' => 'g',
+                'Ğ' => 'G',
+                'ü' => 'u',
+                'Ü' => 'U',
+                'ç' => 'c',
+                'Ç' => 'C',
+                'ö' => 'o',
+                'Ö' => 'O',
+                '↑' => '^',
+                '↓' => 'v',
+                '←' => '<',
+                '→' => '>',
+                '─' | '━' | '—' | '–' => '-',
+                '│' | '┃' => '|',
+                '─'..='╿' => '+',
+                '▀' | '▪' => '#',
+                '°' => ' ',
+                '·' => '.',
+                '•' if cell.fg == ORANGE => '*',
+                '•' => '.',
+                '×' => 'x',
+                _ => '?',
+            };
+            cell.set_char(ch);
+        }
+    }
+}
+
+fn draw_page(
+    f: &mut Frame,
+    e: &Editor,
+    status: &Result<Status, String>,
+    aspect: f32,
+    icons: Icons,
+) {
     let a = f.area();
     f.render_widget(Block::default().bg(BG).fg(TEXT), a);
-    let Some(l) = areas(a, aspect) else {
+    let Some(l) = areas(a, aspect, e.page) else {
         f.render_widget(
             Paragraph::new("Terminali en az 100 × 30 yapın.\nq veya Ctrl-C ile çıkış")
                 .wrap(Wrap::default()),
@@ -72,10 +121,8 @@ pub(super) fn draw(
                 "{cpu} {fan} {} RPM  {gpu} {fan} {} RPM",
                 s.cpu_rpm, s.gpu_rpm
             );
-            e.limits
-                .map(|[pl1, pl2]| format!("{full}  PL1 {pl1} W · PL2 {pl2} W"))
+            [full, format!("{cpu}  {gpu}"), cpu]
                 .into_iter()
-                .chain([full, format!("{cpu}  {gpu}"), cpu])
                 .map(Line::from)
                 .find(|line| line.width() <= usize::from(slot.width))
                 .unwrap_or_default()
@@ -84,22 +131,38 @@ pub(super) fn draw(
     };
     f.render_widget(sensors.fg(MUTED).centered(), slot);
     sidebar(f, e, &l, icons);
-    keyboard(f, e, &l, icons);
-    controls(f, e, &l, icons);
+    match e.page {
+        Page::System => system_page(f, e, &l, status.as_ref().ok(), aspect.into(), icons),
+        Page::Led => {
+            keyboard(f, e, &l, icons);
+            controls(f, e, &l, icons);
+        }
+    }
     footer(f, e, &l, icons);
 }
 
 fn sidebar(f: &mut Frame, e: &Editor, l: &Areas, icons: Icons) {
     f.render_widget(frame(EDGE), l.sidebar);
     let focused = e.focus == super::SIDEBAR;
-    let mut bar = Paragraph::new(format!("{} {} LED Kontrol", icons.accent, icons.led))
-        .bold()
-        .fg(ORANGE)
-        .bg(AMBER);
-    if focused && e.cursor == super::LED_CONTROL {
-        bar = bar.underlined();
+    for (r, (page, icon, title)) in l.nav.into_iter().zip([
+        (Page::System, icons.cpu, "Sistem Modu"),
+        (Page::Led, icons.led, "LED Kontrol"),
+    ]) {
+        let active = e.page == page;
+        let accent = if active { icons.accent } else { ' ' };
+        let bar = Paragraph::new(format!("{accent} {icon} {title}"));
+        f.render_widget(
+            if active {
+                bar.bold().fg(ORANGE).bg(AMBER)
+            } else {
+                bar.fg(MUTED)
+            },
+            r,
+        );
     }
-    f.render_widget(bar, l.led_control);
+    if e.page == Page::System {
+        return;
+    }
     f.render_widget(
         Line::from(" TANIMLAR").fg(MUTED).bold(),
         Rect {
@@ -127,24 +190,6 @@ fn sidebar(f: &mut Frame, e: &Editor, l: &Areas, icons: Icons) {
             format!(" {} Tanım ekle", icons.add)
         };
         sidebar_item(f, r, label, selected, active);
-    }
-    f.render_widget(
-        Line::from(" SİSTEM MODU").fg(MUTED).bold(),
-        Rect {
-            y: l.modes[0].y - 1,
-            ..l.modes[0]
-        },
-    );
-    for (i, mode) in PowerMode::ALL.into_iter().enumerate() {
-        let active = e.power == Some(mode);
-        let mark = if active { icons.dot } else { ' ' };
-        sidebar_item(
-            f,
-            l.modes[i],
-            format!("{mark} {mode}"),
-            focused && e.cursor == e.mode_start() + i,
-            active,
-        );
     }
 }
 
@@ -193,17 +238,10 @@ fn footer(f: &mut Frame, e: &Editor, l: &Areas, icons: Icons) {
             bar,
         );
     } else {
-        if e.message.is_empty() {
+        if e.page == Page::Led && e.message.is_empty() {
             f.render_widget(Line::from("Tab Odak").fg(MUTED), l.tab_hint);
             let context = Rect::new(l.tab_hint.right() + 3, l.message.y, l.message.width - 11, 1);
-            if e.focus == super::SIDEBAR && (e.mode_start()..super::LED_CONTROL).contains(&e.cursor)
-            {
-                f.render_widget(
-                    Line::from(format!("Enter Modu uygula   {} Son seçilen mod", icons.dot))
-                        .fg(MUTED),
-                    context,
-                );
-            } else if e.focus == super::SIDEBAR {
+            if e.focus == super::SIDEBAR {
                 let hint = format!(
                     "S Kaydet {d} N Yeniden adlandır {d} Del Sil {d} 1-9 Hızlı geçiş",
                     d = icons.separator
@@ -219,11 +257,8 @@ fn footer(f: &mut Frame, e: &Editor, l: &Areas, icons: Icons) {
             }
         }
         for (i, (key, mut label)) in l.labels.into_iter().enumerate() {
-            if i == 2 {
+            if i == 2 && e.page == Page::Led {
                 label = match e.focus {
-                    super::SIDEBAR if (e.mode_start()..super::LED_CONTROL).contains(&e.cursor) => {
-                        "Modu seç"
-                    }
                     super::SIDEBAR => "Seç / Ekle",
                     3 => "Efekt",
                     4 => "Parlaklık",
@@ -486,4 +521,308 @@ fn picker(f: &mut Frame, e: &Editor, l: &Areas, icons: Icons) {
     }
     parts.push("  x Hex".fg(TEXT));
     f.render_widget(Line::from(parts).centered(), l.hex);
+}
+
+// illustrative, not measured; not verified against the vendor app
+// PowerMode::ALL order, axes clockwise from noise reduction.
+const RADAR: [[f64; 5]; 3] = [
+    [1., 1., 0.4, 0.4, 0.5],
+    [0.7, 0.8, 0.85, 0.85, 0.75],
+    [0.4, 0.5, 1., 1., 1.],
+];
+
+fn vertex(i: usize, radius: f64, aspect: f64) -> (f64, f64) {
+    let angle = std::f64::consts::TAU * i as f64 / 5.;
+    (radius * angle.sin(), radius * angle.cos() / aspect)
+}
+
+fn radar(f: &mut Frame, area: Rect, mode: Option<PowerMode>, aspect: f64, marker: Marker) {
+    let w = f64::from(area.width);
+    let h = f64::from(area.height - 2);
+    let full = area.width >= 62;
+    let margin = if full { 17. } else { 8. };
+    let radius = (w / 2. - margin).min((h - 0.5) * aspect / 1.81);
+    // The lower vertices extend cos(36°) radii below the center.
+    let top = h / 2. + 0.095 * radius / aspect;
+    let plot = Rect::new(area.x, area.y + 1, area.width, area.height - 2);
+    let values = PowerMode::ALL
+        .iter()
+        .position(|&m| Some(m) == mode)
+        .map(|i| RADAR[i]);
+    let canvas = Canvas::default()
+        .marker(marker)
+        .background_color(BG)
+        .x_bounds([-w / 2., w / 2.])
+        .y_bounds([top - h, top])
+        .paint(|ctx| {
+            let stroke = |(x1, y1), (x2, y2), color| Stroke {
+                x1,
+                y1,
+                x2,
+                y2,
+                color,
+            };
+            for i in 0..5 {
+                ctx.draw(&stroke((0., 0.), vertex(i, radius, aspect), RIM));
+                for n in 1..=3 {
+                    let r = radius * f64::from(n) / 3.;
+                    ctx.draw(&stroke(
+                        vertex(i, r, aspect),
+                        vertex((i + 1) % 5, r, aspect),
+                        if n == 3 { DIM } else { RIM },
+                    ));
+                }
+            }
+            let Some(values) = values else { return };
+            let point = |i: usize| vertex(i, radius * values[i].clamp(0., 1.), aspect);
+            for i in 0..5 {
+                let (x, y) = point(i);
+                let (u, v) = point((i + 1) % 5);
+                let steps = (x - u).hypot((y - v) * aspect).ceil() as usize;
+                for j in 0..steps {
+                    let t = j as f64 / steps as f64;
+                    ctx.draw(&stroke(
+                        (0., 0.),
+                        (x + t * (u - x), y + t * (v - y)),
+                        Color::Rgb(145, 69, 13),
+                    ));
+                }
+            }
+            for i in 0..5 {
+                let p = point(i);
+                ctx.draw(&stroke(p, point((i + 1) % 5), ORANGE));
+                ctx.draw(&Circle {
+                    x: p.0,
+                    y: p.1,
+                    radius: 0.35,
+                    color: ORANGE,
+                });
+            }
+        });
+    f.render_widget(canvas, plot);
+    let [noise, energy, cpu, gpu] = if full {
+        [
+            "Gürültü Azaltma",
+            "Enerji Tasarrufu",
+            "CPU Performansı",
+            "GPU Performansı",
+        ]
+    } else {
+        ["Gürültü", "Enerji", "CPU", "GPU"]
+    };
+    let padding = (top - radius / aspect).floor() as u16;
+    f.render_widget(Line::from(noise).centered().fg(MUTED), row(area, padding));
+    let side_y = (top - vertex(1, radius, aspect).1).floor() as u16 + 1;
+    for (dy, left, right, offset) in [
+        (side_y, "Soğutma", energy, radius + 1.),
+        (
+            area.height - 1 - padding,
+            gpu,
+            cpu,
+            (vertex(2, radius, aspect).0 - cpu.chars().count() as f64 / 2.).max(1.),
+        ),
+    ] {
+        let len = (w / 2. - offset) as u16;
+        let r = Rect::new(area.x, area.y + dy, len, 1);
+        f.render_widget(Line::from(left).right_aligned().fg(MUTED), r);
+        f.render_widget(
+            Line::from(right).fg(MUTED),
+            Rect {
+                x: area.right() - len,
+                ..r
+            },
+        );
+    }
+    if mode.is_none() {
+        f.render_widget(
+            Line::from(" Mod seçilmedi ").fg(TEXT).bg(BG).centered(),
+            row(area, area.height / 2),
+        );
+    }
+}
+
+fn system_page(
+    f: &mut Frame,
+    e: &Editor,
+    l: &Areas,
+    status: Option<&Status>,
+    aspect: f64,
+    icons: Icons,
+) {
+    for (i, tab) in l.mode_tabs.into_iter().enumerate() {
+        let focused = i == e.mode_tab;
+        let active = e.power == Some(PowerMode::ALL[i]);
+        let title = ["Ofis Modu", "Oyun", "Yüksek Performans"][i];
+        let border = if focused {
+            FOCUS
+        } else if active {
+            ORANGE
+        } else {
+            EDGE
+        };
+        let label = Paragraph::new(title).centered().block(frame(border));
+        let label = if active {
+            label.fg(ORANGE).bg(AMBER).bold()
+        } else if focused {
+            label.fg(FOCUS).bg(FOCUS_BG)
+        } else {
+            label.fg(MUTED)
+        };
+        f.render_widget(label, tab);
+    }
+    let marker = if icons == Icons::ASCII {
+        Marker::Dot
+    } else {
+        Marker::Braille
+    };
+    radar(f, l.radar, e.power, aspect, marker);
+    f.render_widget(frame(EDGE).title(" FAN HIZI "), l.fan_panel);
+    for (area, (name, rpm)) in l.fans.into_iter().zip([
+        ("CPU", status.map(|s| s.cpu_rpm)),
+        ("GPU", status.map(|s| s.gpu_rpm)),
+    ]) {
+        let ring = Rect {
+            height: area.height - 1,
+            ..area
+        };
+        let x = f64::from(ring.width) / 2.;
+        let y = f64::from(ring.height) * aspect / 2.;
+        let radius = x.min(y) - 0.3;
+        f.render_widget(
+            Canvas::default()
+                .marker(marker)
+                .background_color(BG)
+                .x_bounds([-x, x])
+                .y_bounds([-y, y])
+                .paint(|ctx| {
+                    ctx.draw(&Circle {
+                        x: 0.,
+                        y: 0.,
+                        radius,
+                        color: ORANGE,
+                    })
+                }),
+            ring,
+        );
+        let value = rpm.map_or_else(|| "—".into(), |v| v.to_string());
+        f.render_widget(
+            Line::from(value).centered().bold(),
+            row(ring, ring.height / 2),
+        );
+        f.render_widget(
+            Line::from(format!("{} {name} FAN", icons.fan))
+                .centered()
+                .fg(MUTED),
+            row(area, area.height - 1),
+        );
+    }
+    stats(f, l, e.sysinfo, status, icons);
+}
+
+fn meter(f: &mut Frame, area: Rect, percent: Option<u32>) {
+    let n = usize::from(area.width);
+    let filled = (percent.unwrap_or(0).min(100) as usize * n + 50) / 100;
+    f.render_widget(
+        Line::from(vec![
+            "▪".repeat(filled).fg(ORANGE),
+            "▪".repeat(n - filled).fg(RIM),
+        ]),
+        area,
+    );
+}
+
+fn stats(
+    f: &mut Frame,
+    l: &Areas,
+    info: crate::sysinfo::SysInfo,
+    status: Option<&Status>,
+    icons: Icons,
+) {
+    let cpu = l.stats_cpu;
+    f.render_widget(frame(EDGE).title(" CPU ve GPU "), cpu);
+    let inset = |area: Rect, dy| Rect::new(area.x + 2, area.y + dy, area.width - 4, 1);
+    let cpu_pad = (cpu.height / 2 - 5) / 2;
+    let ghz = info
+        .cpu_ghz
+        .map_or_else(|| "—".into(), |v| format!("{v:.2}"));
+    let load = info
+        .cpu_percent
+        .map_or_else(|| "—".into(), |v| format!("{v}%"));
+    for (dy, name, speed, temp) in [
+        (
+            1 + cpu_pad,
+            "CPU",
+            format!("{ghz} GHz  {load}"),
+            status.map(|s| s.cpu_c),
+        ),
+        (
+            cpu.height / 2 + 1 + cpu_pad,
+            "GPU",
+            "— GHz  —".into(),
+            status.map(|s| s.gpu_c),
+        ),
+    ] {
+        let r = inset(cpu, dy);
+        f.render_widget(Line::from(format!("{} {name}", icons.cpu)).bold(), r);
+        f.render_widget(Line::from(speed).right_aligned().fg(MUTED), r);
+        if name == "CPU" {
+            meter(f, inset(cpu, dy + 1), info.cpu_percent.map(u32::from));
+        }
+        let asleep = name == "GPU" && temp == Some(0);
+        let value = if asleep {
+            "Uykuda".into()
+        } else {
+            temp.map_or_else(|| "—".into(), |v| format!("{v}°C"))
+        };
+        f.render_widget(
+            Line::from(format!("{} {value}", icons.temperature)).fg(MUTED),
+            inset(cpu, dy + 2),
+        );
+        if !asleep {
+            meter(f, inset(cpu, dy + 3), temp);
+        }
+    }
+    rule(f, inset(cpu, cpu.height / 2), RIM);
+    let mem = l.stats_mem;
+    f.render_widget(frame(EDGE).title(" Bellek ve Disk "), mem);
+    let mem_pad = (mem.height / 2 - 4) / 2;
+    for (dy, icon, name, usage) in [
+        (1 + mem_pad, icons.memory, "RAM", info.ram),
+        (mem.height / 2 + mem_pad, icons.disk, "SSD", info.disk),
+    ] {
+        let r = inset(mem, dy);
+        f.render_widget(Line::from(format!("{icon} {name}")).bold(), r);
+        let percent = usage.map(|u| u.percent());
+        f.render_widget(
+            Line::from(percent.map_or_else(|| "—".into(), |p| format!("{p}%")))
+                .right_aligned()
+                .fg(ORANGE),
+            r,
+        );
+        let size = usage.map_or_else(
+            || "—".into(),
+            |u| format!("{:.1}/{:.1} GB", u.used as f64 / 1e9, u.total as f64 / 1e9),
+        );
+        f.render_widget(Line::from(size).fg(MUTED), inset(mem, dy + 1));
+        meter(f, inset(mem, dy + 2), percent.map(u32::from));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn radar_geometry_and_values() {
+        let points: [_; 5] = std::array::from_fn(|i| vertex(i, 1., 2.));
+        assert_eq!(points[0], (0., 0.5));
+        assert!(points[1].0 > 0. && points[1].1 > 0.);
+        for (i, (x, y)) in points.into_iter().enumerate() {
+            let (u, v) = points[(i + 1) % 5];
+            assert!((x.hypot(2. * y) - 1.).abs() < 1e-12);
+            let side = 2. * (std::f64::consts::PI / 5.).sin();
+            assert!(((x - u).hypot(2. * (y - v)) - side).abs() < 1e-12);
+        }
+        assert!(RADAR.iter().flatten().all(|v| (0.0..=1.).contains(v)));
+    }
 }

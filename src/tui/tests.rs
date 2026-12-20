@@ -11,12 +11,25 @@ use ratatui::layout::Rect;
 use ratatui::{Terminal, backend::TestBackend};
 use std::fs;
 
+fn led_editor() -> Editor {
+    Editor {
+        page: Page::Led,
+        ..Editor::default()
+    }
+}
+fn load_led(path: &Path) -> Editor {
+    Editor {
+        page: Page::Led,
+        ..Editor::load(path)
+    }
+}
 fn screen() -> Areas {
-    layout::areas(Rect::new(0, 0, 100, 30), 2.).unwrap()
+    layout::areas(Rect::new(0, 0, 100, 30), 2., Page::Led).unwrap()
 }
 impl Editor {
     fn press(&mut self, k: KeyEvent, t: &mut dyn Transport, d: &Path) -> bool {
-        self.handle(Event::Key(k), Some(&screen()), t, d)
+        let areas = layout::areas(Rect::new(0, 0, 100, 30), 2., self.page);
+        self.handle(Event::Key(k), areas.as_ref(), t, d)
     }
 }
 
@@ -26,7 +39,7 @@ fn key(code: KeyCode) -> KeyEvent {
 
 #[test]
 fn focus_and_exit() {
-    let mut e = Editor::default();
+    let mut e = led_editor();
     for focus in [1, 2, 3, 4, SIDEBAR, 0] {
         e.key(key(Tab));
         assert_eq!(e.focus, focus);
@@ -47,7 +60,7 @@ fn focus_and_exit() {
 fn shutdown_flag_flushes_pending_keyboard_edit() {
     let dir = TempDir::new();
     let mut fake = Fake::default();
-    let mut editor = Editor::default();
+    let mut editor = led_editor();
     let shutdown = AtomicBool::new(false);
 
     assert!(!editor.press(KeyEvent::new(Left, KeyModifiers::SHIFT), &mut fake, &dir.0));
@@ -65,7 +78,7 @@ fn shutdown_flag_flushes_pending_keyboard_edit() {
 
 #[test]
 fn channels_and_steps() {
-    let mut e = Editor::default();
+    let mut e = led_editor();
     e.key(key(Right));
     assert_eq!(e.zone, 1);
     e.key(key(Left));
@@ -87,7 +100,7 @@ fn channels_and_steps() {
 
 #[test]
 fn hex_validation_cancel_and_copy() {
-    let mut e = Editor::default();
+    let mut e = led_editor();
     e.key(key(Tab));
     for text in ["abc", "zzzzzz", "1234567"] {
         e.key(key(Char('x')));
@@ -116,7 +129,7 @@ fn hex_validation_cancel_and_copy() {
 
 #[test]
 fn brightness_clamps_and_effects_wrap_in_both_directions() {
-    let mut e = Editor::default();
+    let mut e = led_editor();
     e.key(key(BackTab));
     assert_eq!(e.focus, SIDEBAR);
     e.key(key(BackTab));
@@ -141,7 +154,7 @@ fn brightness_clamps_and_effects_wrap_in_both_directions() {
 fn apply_saves_and_cli_replays_exact_frames() {
     let dir = TempDir::new();
     let mut fake = Fake::default();
-    let mut e = Editor::default();
+    let mut e = led_editor();
     assert_eq!(State::keyboard(&dir.0).unwrap(), e.keyboard);
     e.press(key(Char('a')), &mut fake, &dir.0);
     assert_eq!(
@@ -162,7 +175,7 @@ fn apply_saves_and_cli_replays_exact_frames() {
 fn modified_a_does_not_write_or_save() {
     let dir = TempDir::new();
     let mut fake = Fake::default();
-    let mut editor = Editor::default();
+    let mut editor = led_editor();
 
     for modifier in [
         KeyModifiers::CONTROL,
@@ -217,7 +230,7 @@ fn unreadable_state_loads_defaults_in_tui_and_prevents_cli_apply() {
                 .unwrap_err()
                 .ends_with(&reason)
         );
-        let editor = Editor::load(&dir.0);
+        let editor = load_led(&dir.0);
         assert_eq!(
             editor.keyboard.colors.map(|color| color.to_string()),
             ["FF0000", "00FF00", "0000FF"]
@@ -274,7 +287,7 @@ fn power_toggle_restores_effect_and_level_and_preserves_rgb_in_frames() {
     let mut fake = Fake::default();
     let initial = "keyboard-v1\n010203\n040506\n070809\n1\n6\n";
     fs::write(dir.0.join("state"), initial).unwrap();
-    let mut editor = Editor::load(&dir.0);
+    let mut editor = load_led(&dir.0);
     let before = editor.keyboard;
     editor.press(key(Char(' ')), &mut fake, &dir.0);
 
@@ -341,7 +354,7 @@ fn legacy_state_survives_partial_write() {
     assert_eq!(saved.effect.number(), 0);
     assert_eq!(saved.level.number(), 0);
     let mut transport = FailMiddle::default();
-    let mut e = Editor::default();
+    let mut e = led_editor();
     e.press(key(Enter), &mut transport, &dir.0);
     assert_eq!(transport.0, [Zone::Key5, Zone::Key4]);
     let expected = "Sol yazıldı, Orta (4) hata verdi: test. Işık karışık kalmış olabilir, ayarlar kaydedilmedi.";
@@ -385,7 +398,7 @@ fn legacy_state_survives_partial_write() {
 fn render_status_and_sensor_failure() {
     for (width, height) in [(100, 30), (120, 36), (140, 40)] {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        let editor = Editor::default();
+        let editor = led_editor();
         for (status, expected) in [
             (Fake::default().status(), "43°C"),
             (Err("test".into()), "Sensör: test"),
@@ -400,7 +413,7 @@ fn render_status_and_sensor_failure() {
                 .iter()
                 .map(|c| c.symbol())
                 .collect();
-            let areas = layout::areas(Rect::new(0, 0, width, height), 2.).unwrap();
+            let areas = layout::areas(Rect::new(0, 0, width, height), 2., Page::Led).unwrap();
             let buffer = terminal.backend().buffer();
             let p = areas.wheel;
             let center = (p.x + p.width / 2, p.y + p.height / 2);
@@ -482,7 +495,7 @@ fn small_terminal_shows_resize_hint() {
         .draw(|f| {
             view::draw(
                 f,
-                &Editor::default(),
+                &led_editor(),
                 &Fake::default().status(),
                 2.,
                 icons::Icons::select(None),
@@ -498,7 +511,7 @@ fn small_terminal_shows_resize_hint() {
         .collect();
     assert!(text.contains("100 × 30"));
     assert!(text.contains("q veya Ctrl-C ile çıkış"));
-    assert!(Editor::default().handle(
+    assert!(led_editor().handle(
         Event::Key(key(Char('q'))),
         None,
         &mut Fake::default(),
@@ -515,7 +528,7 @@ fn mouse(kind: MouseEventKind, x: u16, y: u16) -> Event {
     })
 }
 fn click(e: &mut Editor, f: &mut Fake, d: &TempDir, r: Rect) -> bool {
-    let l = screen();
+    let l = layout::areas(Rect::new(0, 0, 100, 30), 2., e.page).unwrap();
     for kind in [
         MouseEventKind::Down(MouseButton::Left),
         MouseEventKind::Up(MouseButton::Left),
@@ -538,7 +551,7 @@ fn zones(f: &Fake) -> Vec<u8> {
 #[test]
 fn pointer_controls_and_footer() {
     let l = screen();
-    let mut e = Editor::default();
+    let mut e = led_editor();
     let mut f = Fake::default();
     let d = TempDir::new();
     for i in [0, 2, 1] {
@@ -579,7 +592,7 @@ fn drag_previews_then_commits_only_changed_zones() {
     use MouseButton::Left as L;
     use MouseEventKind::{Down, Drag, Up};
     let l = screen();
-    let mut e = Editor::default();
+    let mut e = led_editor();
     let mut f = Fake::default();
     let d = TempDir::new();
     click(&mut e, &mut f, &d, l.tabs[1]);
@@ -622,7 +635,7 @@ fn drag_previews_then_commits_only_changed_zones() {
 #[test]
 fn off_color_and_keyboard_coalescing() {
     let d = TempDir::new();
-    let mut e = Editor::default();
+    let mut e = led_editor();
     let mut f = Fake::default();
     click(&mut e, &mut f, &d, screen().power);
     click(&mut e, &mut f, &d, screen().wheel);
@@ -666,7 +679,7 @@ fn failed_live_edit_restores_loaded_color_and_preserves_state() {
     let d = TempDir::new();
     let old = "keyboard-v1\n010203\n040506\n070809\n1\n6\n";
     fs::write(d.0.join("state"), old).unwrap();
-    let mut e = Editor::load(&d.0);
+    let mut e = load_led(&d.0);
     assert!(e.apply(true, &mut Fake::default(), &d.0));
     let initial = e.keyboard;
     let l = screen();
@@ -712,7 +725,7 @@ fn off_start_uses_static_and_resize_discards_drag() {
         "keyboard-v1\n010203\n040506\n070809\n1\n0\n",
     )
     .unwrap();
-    let mut e = Editor::load(&d.0);
+    let mut e = load_led(&d.0);
     assert!(e.keyboard.effect.is_off());
     assert_eq!(e.keyboard.level.number(), 0);
     let l = screen();
@@ -741,7 +754,7 @@ fn off_start_uses_static_and_resize_discards_drag() {
 fn exit_flushes_only_pending_changes_even_before_sync() {
     let d = TempDir::new();
     let mut f = Fake::default();
-    let mut e = Editor::load(&d.0);
+    let mut e = load_led(&d.0);
     assert!(e.press(key(Char('q')), &mut f, &d.0));
     assert!(f.writes().is_empty());
     for expected in [vec![5, 4, 3], vec![5, 4, 3, 5]] {
@@ -768,7 +781,7 @@ fn missing_mouse_up_commits_before_next_input() {
     ] {
         let d = TempDir::new();
         let mut f = Fake::default();
-        let mut e = Editor::default();
+        let mut e = led_editor();
         e.handle(
             mouse(
                 MouseEventKind::Down(MouseButton::Left),
@@ -793,7 +806,7 @@ fn missing_mouse_up_commits_before_next_input() {
 
 #[test]
 fn select_all_reports_scope_and_reset_clears_it() {
-    let mut e = Editor::default();
+    let mut e = led_editor();
     let d = TempDir::new();
     let mut f = Fake::default();
     e.click(&screen(), Hit::All);
@@ -816,7 +829,7 @@ fn select_all_reports_scope_and_reset_clears_it() {
 #[test]
 fn brightness_hit_area_spans_label_and_value() {
     for w in [100, 128] {
-        let l = layout::areas(Rect::new(0, 0, w, 30), 2.).unwrap();
+        let l = layout::areas(Rect::new(0, 0, w, 30), 2., Page::Led).unwrap();
         let s = l.slider;
         {
             let y = s.y;
@@ -838,7 +851,7 @@ fn brightness_hit_area_spans_label_and_value() {
 fn compact_screen_keeps_focus_messages_and_hex_visible() {
     use ratatui::style::{Color, Modifier};
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-    let mut e = Editor::default();
+    let mut e = led_editor();
     let l = screen();
     assert!(l.keys.iter().zip(l.columns).all(|(r, n)| r.width >= 3 * n));
     for focus in [0, 3, 4] {
@@ -938,7 +951,7 @@ fn hsv_round_trip_and_gray_preserves_hue() {
 #[test]
 fn wheel_geometry_and_value_endpoints() {
     for (width, height) in [(100, 30), (140, 40), (101, 31), (100, 60), (140, 30)] {
-        let l = layout::areas(Rect::new(0, 0, width, height), 2.).unwrap();
+        let l = layout::areas(Rect::new(0, 0, width, height), 2., Page::Led).unwrap();
         let w = l.wheel;
         assert_eq!(w.width, 2 * w.height);
         assert!((6..=29).contains(&w.height));
@@ -974,7 +987,7 @@ fn drag_capture_clamps_and_value_recovers_color_after_black() {
     use MouseButton::Left as L;
     use MouseEventKind::{Down, Drag, Up};
     let l = screen();
-    let mut e = Editor::default();
+    let mut e = led_editor();
     let mut f = Fake::default();
     let d = TempDir::new();
     let w = l.wheel;
@@ -1007,7 +1020,7 @@ fn hsv_tracks_loaded_hex_channel_zone_and_reset_colors() {
         "keyboard-v1\n804020\n00FF00\n0000FF\n1\n1\n",
     )
     .unwrap();
-    let mut e = Editor::load(&d.0);
+    let mut e = load_led(&d.0);
     assert_eq!(e.hsv.rgb().channels(), [128, 64, 32]);
     e.key(key(Tab));
     assert_eq!(e.hsv.rgb().channels(), [0, 255, 0]);
@@ -1032,7 +1045,7 @@ fn select_all_writes_in_order_even_when_first_zone_already_matches() {
     let mut e = Editor {
         synced: true,
         all: true,
-        ..Editor::default()
+        ..led_editor()
     };
     let d = TempDir::new();
     let mut f = Fake::default();
@@ -1089,7 +1102,7 @@ fn wheel_cells_round_trip_through_the_rendered_colors() {
     for aspect in [1.2, 2., 2.36, 3.5] {
         for (width, height) in [(100, 30), (120, 36), (140, 40)] {
             let screen = Rect::new(0, 0, width, height);
-            let l = layout::areas(screen, aspect).unwrap();
+            let l = layout::areas(screen, aspect, Page::Led).unwrap();
             let w = l.wheel;
             assert!((6..=29).contains(&w.height));
             assert_eq!(screen.intersection(l.panel), l.panel);
@@ -1097,7 +1110,7 @@ fn wheel_cells_round_trip_through_the_rendered_colors() {
             assert!(l.hex.width >= 7 && l.hex.y > l.value.y);
             assert!(l.value.y < l.slider.y - 1);
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-            let mut e = Editor::default();
+            let mut e = led_editor();
             let status = Fake::default().status();
             terminal
                 .draw(|f| view::draw(f, &e, &status, aspect, icons::Icons::select(None)))
@@ -1196,7 +1209,7 @@ fn rendered(editor: &Editor) -> String {
 #[test]
 fn preset_shortcuts_sidebar_and_power() {
     let d = TempDir::new();
-    let mut e = Editor::load(&d.0);
+    let mut e = load_led(&d.0);
     let mut f = Fake::default();
     assert_eq!(e.active, None);
     e.press(key(BackTab), &mut f, &d.0);
@@ -1224,7 +1237,7 @@ fn preset_shortcuts_sidebar_and_power() {
         assert_eq!(e.keyboard, e.presets.0[i].keyboard);
     }
     assert_eq!(zones(&f), [5, 4, 3].repeat(12));
-    let reopened = Editor::load(&d.0);
+    let reopened = load_led(&d.0);
     assert_eq!(reopened.active, None);
     assert_eq!(reopened.keyboard, e.keyboard);
 }
@@ -1232,7 +1245,7 @@ fn preset_shortcuts_sidebar_and_power() {
 #[test]
 fn preset_delete_reuse_save_and_rename() {
     let d = TempDir::new();
-    let mut e = Editor::load(&d.0);
+    let mut e = load_led(&d.0);
     let mut f = Fake::default();
     e.press(key(Char('1')), &mut f, &d.0);
     e.press(key(Char('d')), &mut f, &d.0);
@@ -1279,7 +1292,7 @@ fn preset_delete_reuse_save_and_rename() {
 #[test]
 fn preset_actions_follow_sidebar_cursor_and_keep_the_active_preset() {
     let d = TempDir::new();
-    let mut e = Editor::load(&d.0);
+    let mut e = load_led(&d.0);
     let mut f = Fake::default();
     e.press(key(Char('3')), &mut f, &d.0);
     e.press(key(BackTab), &mut f, &d.0);
@@ -1318,7 +1331,7 @@ fn preset_actions_follow_sidebar_cursor_and_keep_the_active_preset() {
 #[test]
 fn preset_actions_fall_back_to_active_off_preset_rows() {
     let d = TempDir::new();
-    let mut e = Editor::load(&d.0);
+    let mut e = load_led(&d.0);
     let mut f = Fake::default();
     e.press(key(Char('2')), &mut f, &d.0);
     e.press(key(BackTab), &mut f, &d.0);
@@ -1328,8 +1341,8 @@ fn preset_actions_fall_back_to_active_off_preset_rows() {
     e.press(key(Char('d')), &mut f, &d.0);
     assert_eq!(e.message, "\"Tanım 2\" silinsin mi? Tekrar Del/d");
     e.press(key(Char('3')), &mut f, &d.0);
-    click(&mut e, &mut f, &d, screen().led_control);
-    assert_eq!(e.cursor, LED_CONTROL);
+    e.press(key(Tab), &mut f, &d.0);
+    assert_ne!(e.focus, SIDEBAR);
     e.press(key(Delete), &mut f, &d.0);
     assert_eq!(e.message, "\"Tanım 3\" silinsin mi? Tekrar Del/d");
     assert_eq!(e.presets.0.len(), 3);
@@ -1338,7 +1351,7 @@ fn preset_actions_fall_back_to_active_off_preset_rows() {
 #[test]
 fn footer_apply_uses_working_settings_with_sidebar_focused() {
     let d = TempDir::new();
-    let mut e = Editor::load(&d.0);
+    let mut e = load_led(&d.0);
     let mut f = Fake::default();
     let l = screen();
     e.press(key(Char('2')), &mut f, &d.0);
@@ -1379,7 +1392,7 @@ fn damaged_presets_warn_and_keep_saved_led() {
         "presets-v1\nx|123456|123456|123456|0|0",
     )
     .unwrap();
-    let e = Editor::load(&d.0);
+    let e = load_led(&d.0);
     assert!(matches!(e.notice, Notice::Warning));
     assert!(e.message.contains("örnekler"));
     assert_eq!(e.keyboard, keyboard);
@@ -1396,7 +1409,7 @@ fn first_preset_edit_backs_up_raw_bytes_and_preserves_earlier_backups() {
         if occupied {
             fs::write(d.0.join("presets.bad"), b"older backup").unwrap();
         }
-        let mut e = Editor::load(&d.0);
+        let mut e = load_led(&d.0);
         let mut f = Fake::default();
         let l = screen();
         assert_eq!(e.presets, Presets::default());
@@ -1428,7 +1441,7 @@ fn a_corrupt_preset_file_missing_before_backup_blocks_writes() {
     let d = TempDir::new();
     let path = d.0.join("presets");
     fs::write(&path, b"broken").unwrap();
-    let mut e = Editor::load(&d.0);
+    let mut e = load_led(&d.0);
     fs::rename(&path, d.0.join("original")).unwrap();
     click(&mut e, &mut Fake::default(), &d, screen().menu[3]);
     assert!(matches!(e.notice, Notice::Error));
@@ -1439,9 +1452,9 @@ fn a_corrupt_preset_file_missing_before_backup_blocks_writes() {
 }
 
 #[test]
-fn adding_while_off_preserves_power_and_limit() {
+fn adding_while_off_preserves_power() {
     let d = TempDir::new();
-    let mut e = Editor::load(&d.0);
+    let mut e = load_led(&d.0);
     let mut f = Fake::default();
     assert!(e.message.is_empty());
     assert!(!e.damaged_presets);
@@ -1467,7 +1480,7 @@ fn failed_preset_save_keeps_the_editor_list() {
     let d = TempDir::new();
     let mut f = Fake::default();
     fs::create_dir(d.0.join("presets")).unwrap();
-    let mut e = Editor::load(&d.0);
+    let mut e = load_led(&d.0);
     click(&mut e, &mut f, &d, screen().menu[3]);
     assert!(matches!(e.notice, Notice::Error));
     assert!(e.message.contains("yedeklenemedi"));
@@ -1489,10 +1502,19 @@ fn layout_bounds_and_pointer_targets() {
             }
         }
     }
-    for (w, h) in [(100, 30), (120, 36), (140, 40), (101, 39), (115, 31)] {
+    for (w, h) in [
+        (100, 30),
+        (101, 31),
+        (120, 40),
+        (230, 60),
+        (120, 36),
+        (140, 40),
+        (101, 39),
+        (115, 31),
+    ] {
         for aspect in [1.2, 2., 2.36, 3.5] {
             let a = Rect::new(3, 4, w, h);
-            let l = layout::areas(a, aspect).unwrap();
+            let l = layout::areas(a, aspect, Page::Led).unwrap();
             disjoint(
                 a,
                 &[
@@ -1500,16 +1522,62 @@ fn layout_bounds_and_pointer_targets() {
                     l.tabs[1], l.tabs[2],
                 ],
             );
+            let sys = layout::areas(a, aspect, Page::System).unwrap();
+            disjoint(
+                a,
+                &[
+                    sys.quit,
+                    sys.sidebar,
+                    sys.radar,
+                    sys.fan_panel,
+                    sys.stats_cpu,
+                    sys.stats_mem,
+                    sys.message,
+                    sys.footer,
+                    sys.mode_tabs[0],
+                    sys.mode_tabs[1],
+                    sys.mode_tabs[2],
+                ],
+            );
+            disjoint(sys.sidebar, &sys.nav);
+            disjoint(sys.fan_panel, &sys.fans);
+            disjoint(sys.footer, &sys.hints);
+            for (r, hit) in sys
+                .mode_tabs
+                .into_iter()
+                .enumerate()
+                .map(|(i, r)| (r, Hit::ModeTab(i)))
+                .chain([
+                    (sys.nav[0], Hit::Page(Page::System)),
+                    (sys.nav[1], Hit::Page(Page::Led)),
+                    (sys.hints[0], Hit::SelectMode),
+                    (sys.hints[2], Hit::Page(Page::System)),
+                    (sys.hints[3], Hit::Page(Page::Led)),
+                    (sys.hints[4], Hit::Horizontal(1)),
+                    (sys.hints[5], Hit::Quit),
+                ])
+            {
+                for y in r.y..r.bottom() {
+                    for x in r.x..r.right() {
+                        assert_eq!(sys.hit(x, y), Some(hit));
+                    }
+                }
+            }
+            for r in [sys.radar, sys.fan_panel, sys.stats_cpu, sys.stats_mem] {
+                for y in r.y..r.bottom() {
+                    for x in r.x..r.right() {
+                        assert_eq!(sys.hit(x, y), None);
+                    }
+                }
+            }
             disjoint(l.laptop, &l.keys);
             disjoint(l.footer, &l.hints);
             let mut menu = l.menu.to_vec();
-            menu.push(l.led_control);
-            menu.extend(l.modes);
+            menu.extend(l.nav);
             menu.push(Rect {
-                y: l.modes[0].y - 1,
-                ..l.modes[0]
+                y: l.menu[0].y - 1,
+                ..l.menu[0]
             });
-            assert_eq!(l.modes[2].bottom(), l.sidebar.bottom() - 1);
             disjoint(l.sidebar, &menu);
             let mut controls = l.effects.to_vec();
             controls.extend([l.power, l.all, l.ring, l.value, l.hex, l.brightness]);
@@ -1532,9 +1600,6 @@ fn layout_bounds_and_pointer_targets() {
             for (i, r) in l.menu.into_iter().enumerate() {
                 check(r, Hit::Sidebar(i));
             }
-            for (i, r) in l.modes.into_iter().enumerate() {
-                check(r, Hit::PowerMode(i));
-            }
             for (r, &(effect, _)) in l.effects.into_iter().zip(Effect::active()) {
                 check(r, Hit::Effect(effect));
             }
@@ -1544,7 +1609,8 @@ fn layout_bounds_and_pointer_targets() {
                 (l.hex, Hit::Hex),
                 (l.quit, Hit::Quit),
                 (l.tab_hint, Hit::Tab),
-                (l.led_control, Hit::LedControl),
+                (l.nav[0], Hit::Page(Page::System)),
+                (l.nav[1], Hit::Page(Page::Led)),
                 (l.hints[0], Hit::Apply),
                 (l.hints[3], Hit::Power),
                 (l.hints[4], Hit::Reset),
@@ -1600,7 +1666,7 @@ fn icon_modes_and_rendered_fallbacks() {
         let e = Editor {
             active: Some(0),
             focus: SIDEBAR,
-            ..Editor::default()
+            ..led_editor()
         };
         terminal
             .draw(|f| view::draw(f, &e, &Fake::default().status(), 2., icons))
@@ -1626,19 +1692,14 @@ fn icon_modes_and_rendered_fallbacks() {
             assert!(!text.chars().any(
                 |c| matches!(c as u32,0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
             ));
-            assert!(text.contains("+ Tanım ekle"));
+            assert!(text.contains(if mode == "ascii" {
+                "+ Tanim ekle"
+            } else {
+                "+ Tanım ekle"
+            }));
         }
         if mode == "ascii" {
-            // Only Turkish prose, the temperature unit, borders/arrows and the
-            // wheel's half-pixel raster are exempt. Markers are icons too.
-            for c in text.chars() {
-                assert!(
-                    c.is_ascii()
-                        || "ıİşŞğĞüÜçÇöÖ°↑↓←→▀".contains(c)
-                        || ('\u{2500}'..='\u{257f}').contains(&c),
-                    "{c}"
-                );
-            }
+            assert!(text.is_ascii());
         } else {
             let d = icons.separator;
             assert!(text.contains(&format!(
@@ -1652,8 +1713,8 @@ fn icon_modes_and_rendered_fallbacks() {
 fn keyboard_and_slider_follow_selection_and_power() {
     use ratatui::style::Color;
     let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
-    let l = layout::areas(Rect::new(0, 0, 120, 36), 2.).unwrap();
-    let mut e = Editor::default();
+    let l = layout::areas(Rect::new(0, 0, 120, 36), 2., Page::Led).unwrap();
+    let mut e = led_editor();
     let status = Fake::default().status();
     let icons = icons::Icons::select(None);
     for (i, percent) in ["33%", "67%", "100%"].into_iter().enumerate() {
@@ -1696,8 +1757,8 @@ fn compact_keyboard_and_background_fill_their_regions() {
     use ratatui::style::Color;
     for (width, height) in [(100, 30), (120, 36)] {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        let l = layout::areas(Rect::new(0, 0, width, height), 2.).unwrap();
-        let mut e = Editor::default();
+        let l = layout::areas(Rect::new(0, 0, width, height), 2., Page::Led).unwrap();
+        let mut e = led_editor();
         e.color(Rgb::from_channels([0; 3]));
         terminal
             .draw(|f| {
@@ -1714,7 +1775,7 @@ fn compact_keyboard_and_background_fill_their_regions() {
         for y in 0..height {
             for x in 0..width {
                 let pos = ratatui::layout::Position::new(x, y);
-                if ![l.ring, l.value, l.effects[0], l.led_control]
+                if ![l.ring, l.value, l.effects[0], l.nav[1]]
                     .iter()
                     .any(|r| r.contains(pos))
                 {
@@ -1745,15 +1806,15 @@ fn compact_keyboard_and_background_fill_their_regions() {
 #[test]
 fn sidebar_actions_span_every_inner_column() {
     let l = screen();
-    let mut e = Editor::default();
+    let mut e = led_editor();
     let mut fake = Fake::default();
     let d = TempDir::new();
     for x in l.sidebar.x + 1..l.sidebar.right() - 1 {
-        click(&mut e, &mut fake, &d, Rect::new(x, l.led_control.y, 1, 1));
-        assert_eq!((e.focus, e.cursor), (SIDEBAR, LED_CONTROL));
+        click(&mut e, &mut fake, &d, Rect::new(x, l.nav[1].y, 1, 1));
+        assert_eq!(e.page, Page::Led);
         for (i, r) in l.menu.iter().enumerate() {
             assert_eq!(l.hit(x, r.y), Some(Hit::Sidebar(i)));
-            assert_eq!(r.y, l.led_control.y + 3 + i as u16);
+            assert_eq!(r.y, l.nav[1].y + 3 + i as u16);
         }
         click(&mut e, &mut fake, &d, Rect::new(x, l.menu[0].y, 1, 1));
         assert_eq!((e.cursor, e.active), (0, Some(0)));
@@ -1763,7 +1824,7 @@ fn sidebar_actions_span_every_inner_column() {
 #[test]
 fn compact_footer_separates_badges_and_prioritizes_messages() {
     let l = screen();
-    let mut e = Editor::default();
+    let mut e = led_editor();
     for focus in 0..=SIDEBAR {
         e.focus = focus;
         let text = rendered(&e);
@@ -1798,11 +1859,11 @@ fn compact_footer_separates_badges_and_prioritizes_messages() {
 #[test]
 fn missing_presets_are_silent_but_invalid_presets_warn() {
     let d = TempDir::new();
-    let e = Editor::load(&d.0);
+    let e = load_led(&d.0);
     assert!(e.message.is_empty() && e.message_until.is_none());
     assert_eq!(e.presets, Presets::default());
     fs::write(d.0.join("presets"), "broken").unwrap();
-    let e = Editor::load(&d.0);
+    let e = load_led(&d.0);
     assert!(matches!(e.notice, Notice::Warning));
     assert!(!e.message.is_empty());
 }
@@ -1814,8 +1875,8 @@ fn wheel_edge_has_only_background_hue_or_annulus_and_marker_is_centered() {
     let rim = Color::Rgb(51, 53, 58);
     for (width, height) in [(100, 30), (120, 36)] {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        let l = layout::areas(Rect::new(0, 0, width, height), 2.).unwrap();
-        let mut e = Editor::default();
+        let l = layout::areas(Rect::new(0, 0, width, height), 2., Page::Led).unwrap();
+        let mut e = led_editor();
         let w = l.wheel;
         let center = (w.x + w.width / 2, w.y + w.height / 2);
         e.click(&l, Hit::Wheel(center.0, center.1));
@@ -1867,7 +1928,7 @@ fn effect_and_brightness_focus_highlight_the_controls() {
     use ratatui::style::{Color, Modifier};
     let l = screen();
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-    let mut e = Editor::default();
+    let mut e = led_editor();
     for focus in 0..=4 {
         terminal
             .draw(|f| {
@@ -1895,13 +1956,13 @@ fn effect_and_brightness_focus_highlight_the_controls() {
 #[test]
 fn rendered_key_columns_are_balanced_and_match_zone_hits() {
     for (w, h) in [(100, 30), (101, 31), (120, 40), (140, 40), (140, 30)] {
-        let l = layout::areas(Rect::new(0, 0, w, h), 2.).unwrap();
+        let l = layout::areas(Rect::new(0, 0, w, h), 2., Page::Led).unwrap();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
             .draw(|f| {
                 view::draw(
                     f,
-                    &Editor::default(),
+                    &led_editor(),
                     &Fake::default().status(),
                     2.,
                     icons::Icons::select(None),
@@ -1942,6 +2003,9 @@ fn unicode_icons_are_single_cell() {
         i.logo,
         i.temperature,
         i.fan,
+        i.cpu,
+        i.memory,
+        i.disk,
         i.dot,
         i.accent,
         i.separator,
@@ -1960,23 +2024,22 @@ fn system_mode_click_keys_and_failed_write() {
     let d = TempDir::new();
     let mut fake = Fake::default();
     let mut e = Editor::load(&d.0);
+    let l = layout::areas(Rect::new(0, 0, 100, 30), 2., Page::System).unwrap();
+    assert_eq!(e.page, Page::System);
     assert_eq!(e.power, None);
-    assert!(!rendered(&e).contains("● Ofis"));
-    click(&mut e, &mut fake, &d, screen().modes[0]);
-    assert_eq!(fake.writes(), &[protocol::power_request(PowerMode::Office)]);
-    assert_eq!(State::power(&d.0), Ok(Some(PowerMode::Office)));
-    let mut e = Editor::load(&d.0);
-    assert!(rendered(&e).contains("● Ofis"));
+    assert!(rendered(&e).contains("Mod seçilmedi"));
     e.flush_due(Instant::now(), &mut fake, &d.0);
-    assert_eq!(fake.writes().len(), 1);
-    e.press(key(BackTab), &mut fake, &d.0);
-    for _ in 0..e.presets.0.len() {
-        e.press(key(Down), &mut fake, &d.0);
-    }
-    assert_eq!(e.key(key(Enter)), Action::Change(Change::Add));
-    for mode in PowerMode::ALL {
-        e.press(key(Down), &mut fake, &d.0);
-        assert_eq!(e.key(key(Enter)), Action::Power(mode));
+    assert!(fake.writes().is_empty());
+    click(&mut e, &mut fake, &d, l.mode_tabs[1]);
+    assert_eq!(fake.writes(), &[protocol::power_request(PowerMode::Game)]);
+    let mut e = Editor::load(&d.0);
+    assert_eq!(e.mode_tab, 1);
+    assert_eq!(e.power, Some(PowerMode::Game));
+    e.flush_due(Instant::now(), &mut fake, &d.0);
+    for (k, i) in [(Left, 0), (BackTab, 2), (Right, 0), (Tab, 1), (Right, 2)] {
+        e.press(key(k), &mut fake, &d.0);
+        assert_eq!(e.mode_tab, i);
+        assert_eq!(e.key(key(Enter)), Action::Power(PowerMode::ALL[i]));
     }
     assert_eq!(fake.writes().len(), 1);
     e.press(key(Enter), &mut fake, &d.0);
@@ -1984,8 +2047,7 @@ fn system_mode_click_keys_and_failed_write() {
         fake.writes()[1],
         protocol::power_request(PowerMode::Performance)
     );
-    assert!(rendered(&e).contains("● Yüksek Performans"));
-    e.press(key(Up), &mut fake, &d.0);
+    e.press(key(Left), &mut fake, &d.0);
     e.press(key(Enter), &mut Reject, &d.0);
     assert!(matches!(e.notice, Notice::Error));
     assert!(e.message.contains("reddedildi"));
@@ -1998,7 +2060,7 @@ fn system_mode_click_keys_and_failed_write() {
 fn damaged_power_warns_and_full_sidebar_fits() {
     let d = TempDir::new();
     fs::write(d.0.join("power"), "bad").unwrap();
-    let mut e = Editor::load(&d.0);
+    let mut e = load_led(&d.0);
     assert!(matches!(e.notice, Notice::Warning));
     assert!(e.message.contains("Sistem modu"));
     assert_eq!(e.power, None);
@@ -2014,27 +2076,13 @@ fn damaged_power_warns_and_full_sidebar_fits() {
             .collect::<String>()
     };
     assert!(row(l.menu[crate::presets::MAX].y).contains("Tanım ekle"));
-    assert!(row(l.modes[0].y - 1).contains("SİSTEM MODU"));
-    for (i, r) in l.modes.iter().enumerate() {
-        assert!(row(r.y).contains(&PowerMode::ALL[i].to_string()));
-        assert_eq!(l.hit(r.x, r.y), Some(Hit::PowerMode(i)));
-    }
+    assert!(row(l.nav[0].y).contains("Sistem Modu"));
+    assert!(row(l.nav[1].y).contains("LED Kontrol"));
 }
 
 #[test]
-fn rapl_refresh_and_sensor_width_fallback() {
-    let d = TempDir::new();
-    let pl2 = d.0.join("constraint_1_power_limit_uw");
-    fs::write(d.0.join("constraint_0_power_limit_uw"), "45000000\n").unwrap();
-    assert_eq!(rapl_limits(&d.0), None);
-    fs::write(&pl2, "invalid").unwrap();
-    assert_eq!(rapl_limits(&d.0), None);
-    fs::write(&pl2, "80000000\n").unwrap();
-    let e = Editor {
-        limits: rapl_limits(&d.0),
-        ..Editor::default()
-    };
-    assert_eq!(e.limits, Some([45., 80.]));
+fn sensor_width_fallback() {
+    let e = Editor::default();
     for width in [100, 140] {
         let mut terminal = Terminal::new(TestBackend::new(width, 30)).unwrap();
         terminal
@@ -2057,6 +2105,180 @@ fn rapl_refresh_and_sensor_width_fallback() {
             .map(|c| c.symbol())
             .collect();
         assert!(line.contains("2588 RPM"), "{line}");
-        assert_eq!(line.contains("PL1 45 W · PL2 80 W"), width == 140);
     }
+}
+
+#[test]
+fn pages_isolate_shortcuts_and_preserve_led_input() {
+    let d = TempDir::new();
+    let mut fake = Fake::default();
+    let mut e = Editor::load(&d.0);
+    let l = screen();
+    for code in "123456789asndRrxc "
+        .chars()
+        .map(Char)
+        .chain([Delete, Up, Down])
+    {
+        assert_eq!(e.key(key(code)), Action::Edit);
+    }
+    assert_eq!(e.keyboard, Keyboard::default());
+    assert!(e.message.is_empty() && e.rename.is_none() && e.hex.is_none());
+    e.press(KeyEvent::new(Tab, KeyModifiers::SHIFT), &mut fake, &d.0);
+    assert_eq!(e.mode_tab, 2);
+    e.press(key(F(2)), &mut fake, &d.0);
+    assert_eq!(e.page, Page::Led);
+    e.press(key(BackTab), &mut fake, &d.0);
+    for code in [Char('x'), Char('n')] {
+        e.press(key(code), &mut fake, &d.0);
+        assert!(e.hex.is_some() || e.rename.is_some());
+        e.press(key(F(1)), &mut fake, &d.0);
+        click(&mut e, &mut fake, &d, l.nav[0]);
+        assert_eq!(e.page, Page::Led);
+        e.press(key(Esc), &mut fake, &d.0);
+    }
+    e.press(key(F(1)), &mut fake, &d.0);
+    assert_eq!(e.page, Page::System);
+    click(&mut e, &mut fake, &d, l.nav[1]);
+    assert_eq!(e.page, Page::Led);
+    click(&mut e, &mut fake, &d, l.nav[0]);
+    assert_eq!(e.page, Page::System);
+    assert!(fake.writes().is_empty());
+    let sys = layout::areas(Rect::new(0, 0, 100, 30), 2., Page::System).unwrap();
+    click(&mut e, &mut fake, &d, sys.hints[1]);
+    assert_eq!(e.mode_tab, 0);
+    click(&mut e, &mut fake, &d, sys.hints[0]);
+    // The System page may only ever write the single power frame, never LED frames.
+    assert_eq!(fake.writes().len(), 1);
+    assert_eq!(&fake.writes()[0][..8], &[0, 0xfb, 0, 3, 2, 0, 0, 0]);
+    for code in [Esc, Char('q')] {
+        assert_eq!(e.key(key(code)), Action::Quit);
+    }
+    assert_eq!(
+        e.key(KeyEvent::new(Char('c'), KeyModifiers::CONTROL)),
+        Action::Quit
+    );
+}
+
+#[test]
+fn system_panel_content_and_fallbacks() {
+    for (w, h) in [(100, 30), (101, 31), (120, 40), (140, 40), (230, 60)] {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        let l = layout::areas(Rect::new(0, 0, w, h), 2., Page::System).unwrap();
+        for aspect in [1.2, 2., 3.5] {
+            for mode in ["unicode", "ascii", "nerd"] {
+                for power in [
+                    None,
+                    Some(PowerMode::Office),
+                    Some(PowerMode::Game),
+                    Some(PowerMode::Performance),
+                ] {
+                    let e = Editor {
+                        power,
+                        ..Editor::default()
+                    };
+                    let status = if power.is_none() {
+                        Err("test".into())
+                    } else {
+                        Fake::default().status()
+                    };
+                    terminal
+                        .draw(|f| {
+                            view::draw(f, &e, &status, aspect, icons::Icons::select(Some(mode)))
+                        })
+                        .unwrap();
+                    let buf = terminal.backend().buffer();
+                    let region = |r: Rect| {
+                        (r.y..r.bottom())
+                            .flat_map(|y| (r.x..r.right()).map(move |x| buf[(x, y)].symbol()))
+                            .collect::<String>()
+                    };
+                    let text = region(buf.area);
+                    assert!(!text.contains("TANIMLAR"));
+                    assert!(
+                        region(l.stats_mem).contains("RAM") && region(l.stats_mem).contains("SSD")
+                    );
+                    if mode == "ascii" {
+                        assert!(text.is_ascii() && !text.contains('?'));
+                        continue;
+                    }
+                    assert!(region(l.stats_mem).contains('—'));
+                    assert!(region(l.stats_cpu).contains("— GHz"));
+                    for (r, label) in
+                        l.mode_tabs
+                            .into_iter()
+                            .zip(["Ofis Modu", "Oyun", "Yüksek Performans"])
+                    {
+                        assert!(region(r).contains(label));
+                    }
+                    assert_eq!(region(l.radar).contains("Mod seçilmedi"), power.is_none());
+                    for (r, label) in l.fans.into_iter().zip(["CPU FAN", "GPU FAN"]) {
+                        assert!(region(r).contains(label));
+                    }
+                    if power.is_some() {
+                        assert!(region(l.stats_cpu).contains("Uykuda"));
+                        assert!(
+                            region(l.fans[0]).contains("2425")
+                                && region(l.fans[1]).contains("2588")
+                        );
+                    } else {
+                        for r in l.fans {
+                            assert!(region(r).contains('—'));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn radar_tracks_applied_mode_and_stats_show_live_values() {
+    use crate::sysinfo::{SysInfo, Usage};
+    let mut editor = Editor {
+        power: Some(PowerMode::Office),
+        sysinfo: SysInfo {
+            cpu_percent: Some(37),
+            cpu_ghz: Some(3.25),
+            ram: Some(Usage {
+                used: 4_000_000_000,
+                total: 16_000_000_000,
+            }),
+            disk: Some(Usage {
+                used: 100_000_000_000,
+                total: 200_000_000_000,
+            }),
+        },
+        ..Editor::default()
+    };
+    let mut status = Fake::default().status().unwrap();
+    status.gpu_c = 51;
+    let status = Ok(status);
+    let l = layout::areas(Rect::new(0, 0, 100, 30), 2., Page::System).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let mut render = |e: &Editor| {
+        terminal
+            .draw(|f| view::draw(f, e, &status, 2., icons::Icons::select(None)))
+            .unwrap();
+        let b = terminal.backend().buffer();
+        let region = |r: Rect| {
+            (r.y..r.bottom())
+                .flat_map(|y| (r.x..r.right()).map(move |x| b[(x, y)].symbol()))
+                .collect::<String>()
+        };
+        let cpu = region(l.stats_cpu);
+        assert!(cpu.contains("3.25 GHz  37%") && cpu.contains("51°C") && !cpu.contains("Uykuda"));
+        let mem = region(l.stats_mem);
+        for label in ["25%", "4.0/16.0 GB", "50%", "100.0/200.0 GB"] {
+            assert!(mem.contains(label));
+        }
+        region(l.radar)
+    };
+    let office = render(&editor);
+    editor.key(key(Right));
+    assert_eq!(office, render(&editor));
+    editor.power = Some(PowerMode::Game);
+    let game = render(&editor);
+    assert_ne!(office, game);
+    editor.power = Some(PowerMode::Performance);
+    assert_ne!(game, render(&editor));
 }

@@ -53,7 +53,13 @@ enum Change {
 }
 
 const SIDEBAR: usize = 5;
-const LED_CONTROL: usize = crate::presets::MAX + 1 + PowerMode::ALL.len();
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Page {
+    #[default]
+    System,
+    Led,
+}
 
 #[derive(Default)]
 enum Notice {
@@ -68,7 +74,9 @@ struct Editor {
     presets: Presets,
     damaged_presets: bool,
     power: Option<PowerMode>,
-    limits: Option<[f64; 2]>,
+    page: Page,
+    mode_tab: usize,
+    sysinfo: crate::sysinfo::SysInfo,
     active: Option<usize>,
     cursor: usize,
     rename: Option<String>,
@@ -128,7 +136,13 @@ impl Editor {
             }
         }
         match State::power(directory) {
-            Ok(mode) => editor.power = mode,
+            Ok(mode) => {
+                editor.power = mode;
+                editor.mode_tab = PowerMode::ALL
+                    .iter()
+                    .position(|&m| Some(m) == mode)
+                    .unwrap_or(0);
+            }
             Err(error) => {
                 editor.notify(Notice::Warning, format!("Sistem modu okunamadı · {error}"))
             }
@@ -136,16 +150,11 @@ impl Editor {
         editor
     }
 
-    fn mode_start(&self) -> usize {
-        self.presets.0.len() + 1
-    }
-
     fn sidebar_action(&self, i: usize) -> Action {
-        match i {
-            LED_CONTROL => Action::Edit,
-            i if i == self.presets.0.len() => Action::Change(Change::Add),
-            i if i >= self.mode_start() => Action::Power(PowerMode::ALL[i - self.mode_start()]),
-            i => Action::Select(i),
+        if i == self.presets.0.len() {
+            Action::Change(Change::Add)
+        } else {
+            Action::Select(i)
         }
     }
 
@@ -213,7 +222,7 @@ impl Editor {
                 active = active
                     .filter(|&active| active != i)
                     .map(|active| if active > i { active - 1 } else { active });
-                if cursor > i && cursor != LED_CONTROL {
+                if cursor > i {
                     cursor -= 1;
                 }
                 format!("{} silindi", presets.0.remove(i).name)
@@ -293,9 +302,26 @@ impl Editor {
         if shift && !matches!(key.code, Tab | BackTab | Left | Right | Char('R')) {
             return Action::Edit;
         }
-        let delta = if matches!(key.code, Left | Up) { -1 } else { 1 };
         match key.code {
             Esc | Char('q') => return Action::Quit,
+            F(n @ 1..=2) => {
+                self.page = if n == 1 { Page::System } else { Page::Led };
+                return Action::Edit;
+            }
+            _ if self.page == Page::System => {
+                match key.code {
+                    Enter => return Action::Power(PowerMode::ALL[self.mode_tab]),
+                    Left | BackTab => self.mode_tab = (self.mode_tab + 2) % 3,
+                    Tab if shift => self.mode_tab = (self.mode_tab + 2) % 3,
+                    Right | Tab => self.mode_tab = (self.mode_tab + 1) % 3,
+                    _ => {}
+                }
+                return Action::Edit;
+            }
+            _ => {}
+        }
+        let delta = if matches!(key.code, Left | Up) { -1 } else { 1 };
+        match key.code {
             Char('a') if !shift => return Action::Apply,
             Char(c @ '1'..='9') => return Action::Select(c as usize - '1' as usize),
             Char('s') => return Action::Change(Change::Save),
@@ -314,18 +340,8 @@ impl Editor {
             Enter if self.focus == SIDEBAR => return self.sidebar_action(self.cursor),
             Enter => return Action::Apply,
             Up | Down if self.focus == SIDEBAR => {
-                let led = (self.mode_start() + PowerMode::ALL.len()) as i8;
-                let current = if self.cursor == LED_CONTROL {
-                    led
-                } else {
-                    self.cursor as i8
-                };
-                let next = (current + delta).rem_euclid(led + 1);
-                self.cursor = if next == led {
-                    LED_CONTROL
-                } else {
-                    next as usize
-                };
+                self.cursor =
+                    (self.cursor as i8 + delta).rem_euclid(self.presets.0.len() as i8 + 1) as usize;
             }
             BackTab | Tab => {
                 self.focus = (self.focus
@@ -457,21 +473,18 @@ impl Editor {
                 }
             }
             Hit::Hex => self.hex = Some(String::new()),
-            Hit::LedControl => {
-                self.focus = SIDEBAR;
-                self.cursor = LED_CONTROL;
-            }
+            Hit::Page(page) => self.page = page,
             Hit::Sidebar(i) if i <= self.presets.0.len() => {
                 self.focus = SIDEBAR;
                 self.cursor = i;
                 return self.sidebar_action(i);
             }
             Hit::Sidebar(_) => {}
-            Hit::PowerMode(i) => {
-                self.focus = SIDEBAR;
-                self.cursor = self.mode_start() + i;
+            Hit::ModeTab(i) => {
+                self.mode_tab = i;
                 return Action::Power(PowerMode::ALL[i]);
             }
+            Hit::SelectMode => return Action::Power(PowerMode::ALL[self.mode_tab]),
             Hit::Apply => return Action::Apply,
             Hit::Navigate(d) => {
                 return self.key(KeyEvent::from(if d < 0 {
@@ -480,7 +493,7 @@ impl Editor {
                     KeyCode::Down
                 }));
             }
-            Hit::Horizontal(_) if self.focus == SIDEBAR => {
+            Hit::Horizontal(_) if self.page == Page::Led && self.focus == SIDEBAR => {
                 return self.sidebar_action(self.cursor);
             }
             Hit::Horizontal(d) => {
@@ -802,19 +815,6 @@ fn restore() -> io::Result<()> {
     raw.and(screen)
 }
 
-fn rapl_limits(dir: &Path) -> Option<[f64; 2]> {
-    let watts = |index| {
-        let path = dir.join(format!("constraint_{index}_power_limit_uw"));
-        let uw = std::fs::read_to_string(path)
-            .ok()?
-            .trim()
-            .parse::<u64>()
-            .ok()?;
-        Some(uw as f64 / 1_000_000.)
-    };
-    Some([watts(0)?, watts(1)?])
-}
-
 pub fn run(transport: &mut dyn Transport, directory: &Path) -> Result<(), String> {
     let shutdown = Arc::new(AtomicBool::new(false));
     // SIGHUP is left at its default: on a hung-up tty crossterm's poll never returns,
@@ -837,9 +837,9 @@ pub fn run(transport: &mut dyn Transport, directory: &Path) -> Result<(), String
         let mut measured_area = None;
         let mut aspect = 2.;
         let interval = Duration::from_secs(2);
-        let rapl = Path::new("/sys/class/powercap/intel-rapl:0");
+        let mut sampler = crate::sysinfo::Sampler::default();
         let mut status = transport.status();
-        editor.limits = rapl_limits(rapl);
+        editor.sysinfo = sampler.sample();
         let mut next = Instant::now() + interval;
         loop {
             if editor.quit_if_signaled(&shutdown, transport, directory) {
@@ -847,7 +847,7 @@ pub fn run(transport: &mut dyn Transport, directory: &Path) -> Result<(), String
             }
             if Instant::now() >= next {
                 status = transport.status();
-                editor.limits = rapl_limits(rapl);
+                editor.sysinfo = sampler.sample();
                 next = Instant::now() + interval;
             }
             editor.flush_due(Instant::now(), transport, directory);
@@ -883,7 +883,7 @@ pub fn run(transport: &mut dyn Transport, directory: &Path) -> Result<(), String
                 }
                 if editor.handle(
                     input,
-                    layout::areas(area, aspect).as_ref(),
+                    layout::areas(area, aspect, editor.page).as_ref(),
                     transport,
                     directory,
                 ) {

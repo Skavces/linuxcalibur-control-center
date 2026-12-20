@@ -3,6 +3,7 @@ mod model;
 mod presets;
 mod protocol;
 mod state;
+mod sysinfo;
 mod tui;
 
 use acpi::{AcpiCall, Fake, Transport};

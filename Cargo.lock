@@ -340,6 +340,7 @@ name = "excalibur-tui"
 version = "0.1.0"
 dependencies = [
  "crossterm",
+ "libc",
  "ratatui",
  "signal-hook",
 ]

@@ -1,4 +1,4 @@
-use super::hsv::Hsv;
+use super::{Page, hsv::Hsv};
 use crate::model::{Effect, Rgb};
 use ratatui::layout::{Position, Rect};
 
@@ -22,9 +22,10 @@ pub(super) enum Hit {
     Tab,
     Level(i8),
     Hex,
-    LedControl,
+    Page(Page),
     Sidebar(usize),
-    PowerMode(usize),
+    ModeTab(usize),
+    SelectMode,
     Apply,
     Navigate(i8),
     Horizontal(i8),
@@ -32,10 +33,17 @@ pub(super) enum Hit {
     Quit,
 }
 
+#[derive(Default)]
 pub(super) struct Areas {
     pub menu: [Rect; crate::presets::MAX + 1],
-    pub modes: [Rect; 3],
-    pub led_control: Rect,
+    page: Page,
+    pub nav: [Rect; 2],
+    pub mode_tabs: [Rect; 3],
+    pub radar: Rect,
+    pub fan_panel: Rect,
+    pub fans: [Rect; 2],
+    pub stats_cpu: Rect,
+    pub stats_mem: Rect,
     pub tabs: [Rect; 3],
     pub keys: [Rect; 3],
     pub panel: Rect,
@@ -60,18 +68,91 @@ pub(super) struct Areas {
     pub message: Rect,
 }
 
-pub(super) fn areas(a: Rect, aspect: f32) -> Option<Areas> {
+pub(super) fn areas(a: Rect, aspect: f32, page: Page) -> Option<Areas> {
     if a.width < 100 || a.height < 30 {
         return None;
     }
     let y = a.y + 2;
     let h = a.height - 7;
     let sidebar = Rect::new(a.x, y, (a.width / 6 + 3).clamp(21, 24), h);
+    let footer = Rect::new(a.x, a.bottom() - 3, a.width, 3);
+    let mut labels = HINTS;
+    if page == Page::System {
+        labels = [
+            ("[Enter]", "Seç"),
+            ("[←][→]", "Mod"),
+            ("[F1]", "Sistem"),
+            ("[F2]", "LED"),
+            ("[Tab]", "Sonraki"),
+            ("[q]", "Çık"),
+        ];
+    } else if a.width < 110 {
+        labels[0].1 = "Uygula";
+        labels[2].1 = "Bölge";
+    }
+    let mut widths =
+        labels.map(|(key, label)| (key.chars().count() + 1 + label.chars().count()) as u16);
+    // Allow contextual labels such as "Seç / Ekle" without moving hit targets.
+    if page == Page::Led {
+        widths[2] = widths[2].max(17);
+    }
+    let spare = a.width - 4 - widths.iter().sum::<u16>();
+    let mut left = a.x + 2;
+    let hints = std::array::from_fn(|i| {
+        let rect = Rect::new(
+            left + (u32::from(spare) * i as u32 / 5) as u16,
+            footer.y + 1,
+            widths[i],
+            1,
+        );
+        left += widths[i];
+        rect
+    });
+    let common = Areas {
+        page,
+        sidebar,
+        footer,
+        hints,
+        labels,
+        aspect,
+        nav: std::array::from_fn(|i| {
+            Rect::new(sidebar.x + 1, y + 1 + i as u16, sidebar.width - 2, 1)
+        }),
+        quit: Rect::new(a.right() - 8, a.y, 7, 1),
+        message: Rect::new(a.x + 1, footer.y - 2, a.width - 2, 2),
+        ..Areas::default()
+    };
+    let x = sidebar.right() + 1;
+    if page == Page::System {
+        let right = (a.width / 4).clamp(28, 32);
+        let rx = a.right() - right;
+        let w = rx - x - 1;
+        let fh = (h / 8).clamp(4, 7) * 2;
+        let fan_panel = Rect::new(x, y + h - fh, w, fh);
+        let half = (w - 2) / 2;
+        let cpu_h = (u32::from(h) * 4 / 7) as u16;
+        // Reserve room for the full performance label even at minimum width.
+        let first = (w - 8) / 3;
+        return Some(Areas {
+            mode_tabs: [
+                Rect::new(x, y, first, 3),
+                Rect::new(x + first + 1, y, first, 3),
+                Rect::new(x + 2 * first + 2, y, w - 2 * first - 2, 3),
+            ],
+            radar: Rect::new(x, y + 3, w, h - 3 - fh),
+            fan_panel,
+            fans: std::array::from_fn(|i| {
+                Rect::new(x + 1 + i as u16 * half, fan_panel.y + 1, half, fh - 2)
+            }),
+            stats_cpu: Rect::new(rx, y, right, cpu_h),
+            stats_mem: Rect::new(rx, y + cpu_h, right, h - cpu_h),
+            ..common
+        });
+    }
     let pw = if a.width < 115 { 41 } else { 42 };
     let panel = Rect::new(a.right() - pw, y, pw, h);
     let row = |dy| Rect::new(panel.x + 1, y + dy, pw - 2, 1);
     let inner = pw - 2;
-    let x = sidebar.right() + 1;
     // Keep at least 33 keyboard cells plus the four bezel columns.
     let available = (panel.x - x - 1).max(37);
     let tab_width = ((available - 2) / 3).min(15);
@@ -120,48 +201,15 @@ pub(super) fn areas(a: Rect, aspect: f32) -> Option<Areas> {
     );
     let ring = Rect::new(wheel.x - 2, wheel.y - 1, diameter + 4, rows + 2);
     let brightness = row(h - 2);
-    let footer = Rect::new(a.x, a.bottom() - 3, a.width, 3);
-    let mut labels = HINTS;
-    if a.width < 110 {
-        labels[0].1 = "Uygula";
-        labels[2].1 = "Bölge";
-    }
-    let mut widths =
-        labels.map(|(key, label)| (key.chars().count() + 1 + label.chars().count()) as u16);
-    // Allow contextual labels such as "Seç / Ekle" without moving hit targets.
-    widths[2] = widths[2].max(17);
-    let spare = a.width - 4 - widths.iter().sum::<u16>();
-    let mut left = a.x + 2;
-    let hints = std::array::from_fn(|i| {
-        let rect = Rect::new(
-            left + (u32::from(spare) * i as u32 / 5) as u16,
-            footer.y + 1,
-            widths[i],
-            1,
-        );
-        left += widths[i];
-        rect
-    });
     Some(Areas {
-        sidebar,
         laptop,
         columns,
         ring,
-        footer,
         brightness,
         tab_hint: Rect::new(a.x + 1, footer.y - 2, 8, 1),
         menu: std::array::from_fn(|i| {
             Rect::new(sidebar.x + 1, y + 5 + i as u16, sidebar.width - 2, 1)
         }),
-        modes: std::array::from_fn(|i| {
-            Rect::new(
-                sidebar.x + 1,
-                sidebar.bottom() - 4 + i as u16,
-                sidebar.width - 2,
-                1,
-            )
-        }),
-        led_control: Rect::new(sidebar.x + 1, y + 2, sidebar.width - 2, 1),
         tabs,
         keys,
         panel,
@@ -180,14 +228,10 @@ pub(super) fn areas(a: Rect, aspect: f32) -> Option<Areas> {
             )
         }),
         wheel,
-        aspect,
         value: Rect::new(wheel.x, y + h - 5, wheel.width, 1),
         hex: row(h - 4),
         slider: Rect::new(brightness.x + 12, brightness.y, inner - 18, 1),
-        hints,
-        labels,
-        quit: Rect::new(a.right() - 8, a.y, 7, 1),
-        message: Rect::new(a.x + 1, footer.y - 2, a.width - 2, 2),
+        ..common
     })
 }
 
@@ -281,13 +325,34 @@ impl Areas {
     pub fn hit(&self, x: u16, y: u16) -> Option<Hit> {
         use Hit::*;
         let inside = |r: &Rect| r.contains(Position::new(x, y));
+        if inside(&self.quit) {
+            return Some(Quit);
+        }
+        if let Some(i) = self.nav.iter().position(inside) {
+            return Some(Page([super::Page::System, super::Page::Led][i]));
+        }
+        if let Some(i) = self.hints.iter().position(inside) {
+            let dir = if x < self.hints[i].x + 3 { -1 } else { 1 };
+            return Some(match self.page {
+                super::Page::System => [
+                    SelectMode,
+                    Horizontal(dir),
+                    Page(super::Page::System),
+                    Page(super::Page::Led),
+                    Horizontal(1),
+                    Quit,
+                ][i],
+                super::Page::Led => [Apply, Navigate(dir), Horizontal(dir), Power, Reset, Quit][i],
+            });
+        }
+        if self.page == super::Page::System {
+            return self.mode_tabs.iter().position(inside).map(ModeTab);
+        }
         for (rect, action) in [
-            (self.quit, Quit),
             (self.tab_hint, Tab),
             (self.power, Power),
             (self.all, All),
             (self.hex, Hex),
-            (self.led_control, LedControl),
         ] {
             if inside(&rect) {
                 return Some(action);
@@ -304,9 +369,6 @@ impl Areas {
             let nearest = (0..3).min_by_key(|&i| x.abs_diff(stops[i])).unwrap();
             return Some(Level(nearest as i8));
         }
-        if let Some(i) = self.modes.iter().position(inside) {
-            return Some(PowerMode(i));
-        }
         if let Some(i) = self.menu.iter().position(inside) {
             return Some(Sidebar(i));
         }
@@ -321,8 +383,6 @@ impl Areas {
         if let Some(i) = self.effects.iter().position(inside) {
             return Some(Hit::Effect(self::Effect::active()[i].0));
         }
-        let i = self.hints.iter().position(inside)?;
-        let dir = if x < self.hints[i].x + 3 { -1 } else { 1 };
-        Some([Apply, Navigate(dir), Horizontal(dir), Power, Reset, Quit][i])
+        None
     }
 }
