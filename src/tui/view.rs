@@ -6,7 +6,7 @@ use ratatui::{
     style::{Color, Stylize},
     symbols::Marker,
     text::Line,
-    widgets::canvas::{Canvas, Circle, Line as Stroke},
+    widgets::canvas::{Canvas, Circle, Line as Stroke, Painter, Shape},
     widgets::{Block, BorderType, Paragraph, Wrap},
 };
 
@@ -536,19 +536,61 @@ fn vertex(i: usize, radius: f64, aspect: f64) -> (f64, f64) {
     (radius * angle.sin(), radius * angle.cos() / aspect)
 }
 
-fn radar(f: &mut Frame, area: Rect, mode: Option<PowerMode>, aspect: f64, marker: Marker) {
+struct RadarFill {
+    points: [(f64, f64); 5],
+    dot_columns: usize,
+    dot_rows: usize,
+    row_stride: usize,
+}
+
+impl Shape for RadarFill {
+    fn draw(&self, painter: &mut Painter<'_, '_>) {
+        let (&[left, right], &[bottom, top]) = painter.bounds();
+        let x_scale = (self.dot_columns - 1) as f64 / (right - left);
+        let y_step = (top - bottom) / (self.dot_rows - 1) as f64;
+        for row in (0..self.dot_rows).step_by(self.row_stride) {
+            let y = top - row as f64 * y_step;
+            let mut start = f64::INFINITY;
+            let mut end = f64::NEG_INFINITY;
+            for (i, &(x1, y1)) in self.points.iter().enumerate() {
+                let (x2, y2) = self.points[(i + 1) % 5];
+                if y1 != y2 && (y1.min(y2)..=y1.max(y2)).contains(&y) {
+                    let x = x1 + (x2 - x1) * ((y - y1) / (y2 - y1));
+                    start = start.min(x);
+                    end = end.max(x);
+                }
+            }
+            if start <= end {
+                // Round inward so the first and last dots stay inside the polygon.
+                let first = ((start - left) * x_scale).ceil() as usize;
+                let last = ((end - left) * x_scale).floor() as usize;
+                for column in first..=last {
+                    painter.paint(column, row, Color::Rgb(145, 69, 13));
+                }
+            }
+        }
+    }
+}
+
+fn radar(
+    f: &mut Frame,
+    area: Rect,
+    radius: f64,
+    mode: Option<PowerMode>,
+    aspect: f64,
+    marker: Marker,
+) {
     let w = f64::from(area.width);
     let h = f64::from(area.height - 2);
     let full = area.width >= 62;
-    let margin = if full { 17. } else { 8. };
-    let radius = (w / 2. - margin).min((h - 0.5) * aspect / 1.81);
     // The lower vertices extend cos(36°) radii below the center.
     let top = h / 2. + 0.095 * radius / aspect;
     let plot = Rect::new(area.x, area.y + 1, area.width, area.height - 2);
-    let values = PowerMode::ALL
+    let points = PowerMode::ALL
         .iter()
         .position(|&m| Some(m) == mode)
-        .map(|i| RADAR[i]);
+        .map(|i| RADAR[i].map(|value| radius * value.clamp(0., 1.)))
+        .map(|radii| std::array::from_fn(|i| vertex(i, radii[i], aspect)));
     let canvas = Canvas::default()
         .marker(marker)
         .background_color(BG)
@@ -573,24 +615,22 @@ fn radar(f: &mut Frame, area: Rect, mode: Option<PowerMode>, aspect: f64, marker
                     ));
                 }
             }
-            let Some(values) = values else { return };
-            let point = |i: usize| vertex(i, radius * values[i].clamp(0., 1.), aspect);
-            for i in 0..5 {
-                let (x, y) = point(i);
-                let (u, v) = point((i + 1) % 5);
-                let steps = (x - u).hypot((y - v) * aspect).ceil() as usize;
-                for j in 0..steps {
-                    let t = j as f64 / steps as f64;
-                    ctx.draw(&stroke(
-                        (0., 0.),
-                        (x + t * (u - x), y + t * (v - y)),
-                        Color::Rgb(145, 69, 13),
-                    ));
-                }
-            }
-            for i in 0..5 {
-                let p = point(i);
-                ctx.draw(&stroke(p, point((i + 1) % 5), ORANGE));
+            let Some(points) = points else { return };
+            let (columns, rows, row_stride) = if marker == Marker::Braille {
+                // Leave two dot rows per cell for the grid and axes to show through.
+                (2, 4, 2)
+            } else {
+                (1, 1, 1)
+            };
+            // Keep the grid and fill on the same layer so their Braille dots merge.
+            ctx.draw(&RadarFill {
+                points,
+                dot_columns: usize::from(plot.width) * columns,
+                dot_rows: usize::from(plot.height) * rows,
+                row_stride,
+            });
+            for (i, p) in points.into_iter().enumerate() {
+                ctx.draw(&stroke(p, points[(i + 1) % 5], ORANGE));
                 ctx.draw(&Circle {
                     x: p.0,
                     y: p.1,
@@ -614,7 +654,7 @@ fn radar(f: &mut Frame, area: Rect, mode: Option<PowerMode>, aspect: f64, marker
     f.render_widget(Line::from(noise).centered().fg(MUTED), row(area, padding));
     let side_y = (top - vertex(1, radius, aspect).1).floor() as u16 + 1;
     for (dy, left, right, offset) in [
-        (side_y, "Soğutma", energy, radius + 1.),
+        (side_y, "Soğutma", energy, vertex(1, radius, aspect).0 + 1.),
         (
             area.height - 1 - padding,
             gpu,
@@ -675,7 +715,7 @@ fn system_page(
     } else {
         Marker::Braille
     };
-    radar(f, l.radar, e.power, aspect, marker);
+    radar(f, l.radar, l.radar_radius, e.power, aspect, marker);
     f.render_widget(frame(EDGE).title(" FAN HIZI "), l.fan_panel);
     for (area, (name, rpm)) in l.fans.into_iter().zip([
         ("CPU", status.map(|s| s.cpu_rpm)),
@@ -811,6 +851,45 @@ fn stats(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn radar_fill_paints_only_dots_inside_the_polygon() {
+        use ratatui::{buffer::Buffer, widgets::Widget};
+
+        let area = Rect::new(0, 0, 5, 3);
+        let fill = RadarFill {
+            points: [(4., 0.2), (7.7, 2.3), (6.4, 4.5), (1.6, 4.5), (0.3, 2.3)],
+            dot_columns: 10,
+            dot_rows: 12,
+            row_stride: 2,
+        };
+        let mut buf = Buffer::empty(area);
+        Canvas::default()
+            .marker(Marker::Braille)
+            .x_bounds([0., 9.])
+            .y_bounds([0., 5.5])
+            .paint(|ctx| ctx.draw(&fill))
+            .render(area, &mut buf);
+
+        let bits = [[1, 2, 4, 64], [8, 16, 32, 128]];
+        for column in 0..fill.dot_columns {
+            for row in 0..fill.dot_rows {
+                let x = column as f64;
+                let y = 5.5 - row as f64 / 2.;
+                let inside = fill.points.iter().enumerate().all(|(i, &(x1, y1))| {
+                    let (x2, y2) = fill.points[(i + 1) % 5];
+                    (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1) >= -1e-12
+                });
+                let symbol = buf[((column / 2) as u16, (row / 4) as u16)].symbol();
+                let dots = u32::from(symbol.chars().next().unwrap()).saturating_sub(0x2800);
+                assert_eq!(
+                    dots & bits[column % 2][row % 4] != 0,
+                    inside && row % 2 == 0,
+                    "{x}, {y}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn radar_geometry_and_values() {

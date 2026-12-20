@@ -2160,11 +2160,153 @@ fn pages_isolate_shortcuts_and_preserve_led_input() {
 }
 
 #[test]
+fn radar_fits_and_stays_centered_at_supported_sizes() {
+    let status = Fake::default().status();
+    let editor = Editor {
+        power: Some(PowerMode::Game),
+        ..Editor::default()
+    };
+    for (w, h) in [
+        (100, 30),
+        (101, 31),
+        (120, 40),
+        (140, 40),
+        (200, 50),
+        (230, 60),
+    ] {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        for aspect in [1.6, 2., 2.4, 3.] {
+            let l = layout::areas(Rect::new(0, 0, w, h), aspect, Page::System).unwrap();
+            let fan = l.fan_panel;
+            let top = l.mode_tabs[0].bottom();
+            let space = Rect::new(fan.x, top, fan.width, fan.y - top);
+            let radar = l.radar;
+            assert_eq!(space.intersection(radar), radar);
+            assert!((radar.x - space.x).abs_diff(space.right() - radar.right()) <= 1);
+            assert!((radar.y - top).abs_diff(fan.y - radar.bottom()) <= 1);
+            assert!(radar.height <= 19);
+
+            let margin = if space.width >= 62 { 17. } else { 8. };
+            let height_per_radius = 1.81 / f64::from(aspect);
+            let old_radius = (f64::from(space.width) / 2. - margin)
+                .min((f64::from(space.height) - 2.5) / height_per_radius);
+            let ratio = l.radar_radius / old_radius;
+            match h {
+                30 | 31 => assert!((0.90..=1.).contains(&ratio)),
+                40 => assert!((0.70..=0.75).contains(&ratio)),
+                _ => assert!(ratio <= 0.75),
+            }
+            assert!(l.radar_radius * height_per_radius <= 16.5 + 1e-12);
+
+            terminal
+                .draw(|f| {
+                    view::draw(
+                        f,
+                        &editor,
+                        &status,
+                        aspect,
+                        icons::Icons::select(Some("unicode")),
+                    )
+                })
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            let mut chart_bounds = Rect::ZERO;
+            for y in space.y..space.bottom() {
+                for x in space.x..space.right() {
+                    let cell = buf[(x, y)].symbol();
+                    if cell.starts_with(|ch| ('\u{2801}'..='\u{28ff}').contains(&ch)) {
+                        let dot = Rect::new(x, y, 1, 1);
+                        chart_bounds = if chart_bounds.is_empty() {
+                            dot
+                        } else {
+                            chart_bounds.union(dot)
+                        };
+                    }
+                }
+            }
+            assert!(!chart_bounds.is_empty());
+            assert_eq!(radar.intersection(chart_bounds), chart_bounds);
+            assert!((chart_bounds.x - space.x).abs_diff(space.right() - chart_bounds.right()) <= 2);
+            assert!((chart_bounds.y - top).abs_diff(fan.y - chart_bounds.bottom()) <= 2);
+            let radar_text: String = (radar.y..radar.bottom())
+                .flat_map(|y| (radar.x..radar.right()).map(move |x| buf[(x, y)].symbol()))
+                .collect();
+            let labels = if space.width >= 62 {
+                [
+                    "Gürültü Azaltma",
+                    "Enerji Tasarrufu",
+                    "CPU Performansı",
+                    "GPU Performansı",
+                ]
+            } else {
+                ["Gürültü", "Enerji", "CPU", "GPU"]
+            };
+            for label in labels.into_iter().chain(["Soğutma"]) {
+                assert!(radar_text.contains(label), "{w}x{h}, {aspect}: {label}");
+            }
+        }
+    }
+}
+
+#[test]
+fn radar_fill_keeps_even_coverage_across_grid_lines() {
+    use ratatui::style::Color;
+
+    let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+    let status = Fake::default().status();
+    let mut render = |power| {
+        let editor = Editor {
+            power,
+            ..Editor::default()
+        };
+        terminal
+            .draw(|f| {
+                view::draw(
+                    f,
+                    &editor,
+                    &status,
+                    2.,
+                    icons::Icons::select(Some("unicode")),
+                )
+            })
+            .unwrap();
+        terminal.backend().buffer().clone()
+    };
+    let grid = render(None);
+    let filled = render(Some(PowerMode::Performance));
+
+    // This rectangle sits inside the performance outline, below and left of the center.
+    // Both columns of Braille dot rows 0 and 2 must be filled in every cell.
+    let fill_dots = 0x2d;
+    for y in 16..20 {
+        for x in 57..65 {
+            let cell = &filled[(x, y)];
+            let symbol = cell.symbol().chars().next().unwrap();
+            assert!(
+                ('\u{2801}'..='\u{28fe}').contains(&symbol),
+                "({x}, {y}): {symbol}"
+            );
+            assert_eq!(
+                (u32::from(symbol) - 0x2800) & fill_dots,
+                fill_dots,
+                "({x}, {y})"
+            );
+            assert_eq!(cell.fg, Color::Rgb(145, 69, 13), "({x}, {y})");
+        }
+    }
+
+    // The horizontal side of the innermost pentagon adds both dots on row 1.
+    let on_ring = (64, 18);
+    assert_eq!(grid[on_ring].symbol(), "⠒");
+    assert_eq!(filled[on_ring].symbol(), "⠿");
+}
+
+#[test]
 fn system_panel_content_and_fallbacks() {
     for (w, h) in [(100, 30), (101, 31), (120, 40), (140, 40), (230, 60)] {
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        let l = layout::areas(Rect::new(0, 0, w, h), 2., Page::System).unwrap();
         for aspect in [1.2, 2., 3.5] {
+            let l = layout::areas(Rect::new(0, 0, w, h), aspect, Page::System).unwrap();
             for mode in ["unicode", "ascii", "nerd"] {
                 for power in [
                     None,

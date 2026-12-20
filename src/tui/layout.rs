@@ -10,6 +10,7 @@ const HINTS: [(&str, &str); 6] = [
     ("[R]", "Sıfırla"),
     ("[q]", "Çık"),
 ];
+const MAX_RADAR_GRID_HEIGHT: f64 = 16.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Hit {
@@ -40,6 +41,7 @@ pub(super) struct Areas {
     pub nav: [Rect; 2],
     pub mode_tabs: [Rect; 3],
     pub radar: Rect,
+    pub radar_radius: f64,
     pub fan_panel: Rect,
     pub fans: [Rect; 2],
     pub stats_cpu: Rect,
@@ -129,6 +131,25 @@ pub(super) fn areas(a: Rect, aspect: f32, page: Page) -> Option<Areas> {
         let w = rx - x - 1;
         let fh = (h / 8).clamp(4, 7) * 2;
         let fan_panel = Rect::new(x, y + h - fh, w, fh);
+        let radar_space = h - 3 - fh;
+        let aspect = f64::from(aspect);
+        let label_margin = if w >= 62 { 17. } else { 8. };
+        let height_per_radius = 1.81 / aspect;
+        let old_radius = (f64::from(w) / 2. - label_margin)
+            .min((f64::from(radar_space) - 2.5) / height_per_radius);
+        // Keep the compact chart at 30 rows and taper to 72% by 40 rows.
+        let scale = 1. - 0.028 * f64::from((radar_space - 12).min(10));
+        let radar_radius = (old_radius * scale).min(MAX_RADAR_GRID_HEIGHT / height_per_radius);
+        let grid_height = (radar_radius * height_per_radius).min(MAX_RADAR_GRID_HEIGHT);
+        let radar_height = ((grid_height + 2.5).ceil() as u16).min(radar_space);
+        let radar_width = (2. * (radar_radius + label_margin)).ceil() as u16;
+        // Keep the full labels when the available width supports them.
+        let radar_width = (if w >= 62 {
+            radar_width.max(62)
+        } else {
+            radar_width
+        })
+        .min(w);
         let half = (w - 2) / 2;
         let cpu_h = (u32::from(h) * 4 / 7) as u16;
         // Reserve room for the full performance label even at minimum width.
@@ -139,7 +160,13 @@ pub(super) fn areas(a: Rect, aspect: f32, page: Page) -> Option<Areas> {
                 Rect::new(x + first + 1, y, first, 3),
                 Rect::new(x + 2 * first + 2, y, w - 2 * first - 2, 3),
             ],
-            radar: Rect::new(x, y + 3, w, h - 3 - fh),
+            radar: Rect::new(
+                x + (w - radar_width) / 2,
+                y + 3 + (radar_space - radar_height) / 2,
+                radar_width,
+                radar_height,
+            ),
+            radar_radius,
             fan_panel,
             fans: std::array::from_fn(|i| {
                 Rect::new(x + 1 + i as u16 * half, fan_panel.y + 1, half, fh - 2)
