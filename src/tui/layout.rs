@@ -2,15 +2,13 @@ use super::hsv::Hsv;
 use crate::model::{Effect, Rgb};
 use ratatui::layout::{Position, Rect};
 
-pub(super) const HINTS: [&str; 8] = [
-    "Enter Uygula",
-    "↑↓ Kanal",
-    "←→ Bölge",
-    "Space Aç/Kapat",
-    "R Sıfırla",
-    "q Çık",
-    "x Hex",
-    "Tab Odak",
+const HINTS: [(&str, &str); 6] = [
+    ("[Enter]", "Seç / Uygula"),
+    ("[↑][↓]", "Gezin"),
+    ("[←][→]", "Bölge değiştir"),
+    ("[Space]", "Aç/Kapat"),
+    ("[R]", "Sıfırla"),
+    ("[q]", "Çık"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,7 +45,15 @@ pub(super) struct Areas {
     pub value: Rect,
     pub hex: Rect,
     pub slider: Rect,
-    pub hints: [Rect; 8],
+    pub labels: [(&'static str, &'static str); 6],
+    pub hints: [Rect; 6],
+    pub sidebar: Rect,
+    pub laptop: Rect,
+    pub columns: [u16; 3],
+    pub ring: Rect,
+    pub footer: Rect,
+    pub tab_hint: Rect,
+    pub brightness: Rect,
     pub quit: Rect,
     pub message: Rect,
 }
@@ -68,61 +74,115 @@ pub(super) fn areas(a: Rect, aspect: f32) -> Option<Areas> {
     if a.width < 100 || a.height < 30 {
         return None;
     }
-    let y = a.y + 3;
-    let panel_width = if a.width >= 128 {
-        52
-    } else {
-        (a.width - 71).min(36)
-    };
-    // Leave two columns on the left, a gap, seven hex digits and the border.
-    let columns = |rows: u16| (f32::from(rows) * aspect).round() as u16;
-    let panel_width = panel_width.max(columns(6) + 11);
-    let panel = Rect::new(a.right() - panel_width, y, panel_width, a.height - 7);
-    let x = a.x + 19;
-    let w = panel.x - x - 1;
-    let row = |dy| Rect::new(panel.x + 2, y + dy, panel.width - 4, 1);
-    let mut rows = (panel.height - 14).min(14);
-    while columns(rows) > panel.width - 11 {
+    let y = a.y + 2;
+    let h = a.height - 7;
+    let sidebar = Rect::new(a.x, y, (a.width / 6 + 3).min(24), h);
+    let pw = if a.width < 115 { 41 } else { 42 };
+    let panel = Rect::new(a.right() - pw, y, pw, h);
+    let row = |dy| Rect::new(panel.x + 1, y + dy, pw - 2, 1);
+    let inner = pw - 2;
+    let x = sidebar.right() + 1;
+    let available = panel.x - x - 1;
+    let tab_width = ((available - 2) / 3).min(15);
+    let tabs = std::array::from_fn(|i| Rect::new(x + i as u16 * (tab_width + 1), y, tab_width, 3));
+
+    let width = (available - 4).min(60);
+    let count = (width / 3).clamp(11, 15);
+    let side = (count + 1) / 3;
+    let columns = [side, count - 2 * side, side];
+    let body_h = (h - 3).min(24);
+    let laptop = Rect::new(
+        x + (available - width - 4) / 2,
+        y + 3 + (h - 3 - body_h) / 2,
+        width + 4,
+        body_h,
+    );
+    // Reserve 12 key rows, two bezel rows, deck borders and a touchpad.
+    let lid_height = (body_h.saturating_sub(21)).clamp(1, 3);
+    let keys = thirds(Rect::new(
+        laptop.x + 2,
+        laptop.y + lid_height + 2,
+        width,
+        12,
+    ));
+
+    // Seven rows above the ring, five below. Leave a half-cell rim at each pole.
+    let columns_for = |rows: u16| (f32::from(rows) * aspect).round() as u16;
+    // An odd number gives pure red and cyan an exact horizontal axis.
+    let mut rows = (h - 14).min(((inner - 4) as f32 / aspect).ceil() as u16);
+    while columns_for(rows) > inner - 4 {
         rows -= 1;
     }
-    let gap = (panel.height - 14 - rows) / 3;
-    let wheel = Rect::new(panel.x + 2, y + 9 + 2 * gap, columns(rows), rows);
-    let hex = Rect::new(
-        wheel.right() + 1,
-        wheel.y + 1,
-        panel.right() - wheel.right() - 2,
-        1,
+    rows -= 1 - rows % 2;
+    let diameter = columns_for(rows);
+    let wheel = Rect::new(
+        panel.x + (pw - diameter) / 2,
+        y + 8 + (h - 14 - rows) / 2,
+        diameter,
+        rows,
     );
-    let footer_width = HINTS
-        .iter()
-        .map(|s| s.chars().count() as u16 + 3)
-        .sum::<u16>()
-        - 1;
-    let mut left = a.x + (a.width - footer_width) / 2;
-    let hints = HINTS.map(|s| {
-        let width = s.chars().count() as u16 + 2;
-        let rect = Rect::new(left, a.bottom() - 1, width, 1);
-        left += width + 1;
+    let ring = Rect::new(wheel.x - 2, wheel.y - 1, diameter + 4, rows + 2);
+    let brightness = row(h - 2);
+    let footer = Rect::new(a.x, a.bottom() - 3, a.width, 3);
+    let mut labels = HINTS;
+    if a.width < 110 {
+        labels[0].1 = "Uygula";
+        labels[2].1 = "Bölge";
+    }
+    let mut widths =
+        labels.map(|(key, label)| (key.chars().count() + 1 + label.chars().count()) as u16);
+    // Allow contextual labels such as "Seç / Ekle" without moving hit targets.
+    widths[2] = widths[2].max(17);
+    let spare = a.width - 4 - widths.iter().sum::<u16>();
+    let mut left = a.x + 2;
+    let hints = std::array::from_fn(|i| {
+        let rect = Rect::new(
+            left + (u32::from(spare) * i as u32 / 5) as u16,
+            footer.y + 1,
+            widths[i],
+            1,
+        );
+        left += widths[i];
         rect
     });
-    let h = 13;
     Some(Areas {
-        menu: std::array::from_fn(|i| Rect::new(a.x, y + 5 + i as u16, 18, 1)),
-        led_control: Rect::new(a.x, y + 1, 18, 1),
-        tabs: thirds(Rect::new(x, y, w, 3)),
-        keys: thirds(Rect::new(x, y + 3 + (panel.height - 6 - h) / 2, w, h)),
+        sidebar,
+        laptop,
+        columns,
+        ring,
+        footer,
+        brightness,
+        tab_hint: Rect::new(a.x + 1, footer.y - 2, 8, 1),
+        menu: std::array::from_fn(|i| {
+            Rect::new(sidebar.x + 1, y + 5 + i as u16, sidebar.width - 2, 1)
+        }),
+        led_control: Rect::new(sidebar.x + 1, y + 2, sidebar.width - 2, 1),
+        tabs,
+        keys,
         panel,
-        power: row(1),
-        all: row(2),
-        effects: std::array::from_fn(|i| row(4 + gap + i as u16)),
+        power: Rect {
+            width: 21,
+            ..row(1)
+        },
+        all: Rect::new(panel.right() - 18, y + 1, 17, 1),
+        effects: std::array::from_fn(|i| {
+            let start = inner * i as u16 / 4;
+            Rect::new(
+                panel.x + 1 + start,
+                y + 3,
+                inner * (i as u16 + 1) / 4 - start,
+                3,
+            )
+        }),
         wheel,
         aspect,
-        value: Rect::new(wheel.x, wheel.bottom(), wheel.width, 1),
-        hex,
-        slider: Rect::new(panel.x + 14, panel.bottom() - 3, panel.width - 22, 1),
+        value: Rect::new(wheel.x, y + h - 5, wheel.width, 1),
+        hex: row(h - 4),
+        slider: Rect::new(brightness.x + 12, brightness.y, inner - 18, 1),
         hints,
-        quit: Rect::new(a.right() - 9, a.y, 9, 1),
-        message: Rect::new(a.x, a.bottom() - 4, a.width, 2),
+        labels,
+        quit: Rect::new(a.right() - 8, a.y, 7, 1),
+        message: Rect::new(a.x + 1, footer.y - 2, a.width - 2, 2),
     })
 }
 
@@ -162,6 +222,17 @@ impl Areas {
             hsv.at_point(dx, dy, self.radius() - 0.5)
         };
         (color, inside)
+    }
+
+    pub fn rim(&self, x: u16, y: u16, offset: f32) -> bool {
+        let (dx, dy) = self.point(x, y, offset);
+        let d = dx.hypot(dy) - self.radius();
+        (0.65..=1.75).contains(&d)
+    }
+
+    pub fn stops(&self) -> [u16; 3] {
+        let s = self.slider;
+        [s.x, s.x + (s.width - 1) / 2, s.right() - 1]
     }
 
     pub fn pixels(&self, x: u16, y: u16) -> [Option<Rgb>; 2] {
@@ -207,6 +278,7 @@ impl Areas {
         let inside = |r: &Rect| r.contains(Position::new(x, y));
         for (rect, action) in [
             (self.quit, Quit),
+            (self.tab_hint, Tab),
             (self.power, Power),
             (self.all, All),
             (self.hex, Hex),
@@ -222,14 +294,8 @@ impl Areas {
         if inside(&self.value) {
             return Some(Value(x));
         }
-        let s = self.slider;
-        if inside(&Rect::new(
-            self.panel.x + 1,
-            s.y - 1,
-            self.panel.width - 2,
-            3,
-        )) {
-            let stops = [s.x, s.x + (s.width - 1) / 2, s.right() - 1];
+        if inside(&self.brightness) {
+            let stops = self.stops();
             let nearest = (0..3).min_by_key(|&i| x.abs_diff(stops[i])).unwrap();
             return Some(Level(nearest as i8));
         }
@@ -248,18 +314,7 @@ impl Areas {
             return Some(Hit::Effect(self::Effect::active()[i].0));
         }
         let i = self.hints.iter().position(inside)?;
-        let dir = if x <= self.hints[i].x + 1 { -1 } else { 1 };
-        Some(
-            [
-                Apply,
-                Navigate(dir),
-                Horizontal(dir),
-                Power,
-                Reset,
-                Quit,
-                Hex,
-                Tab,
-            ][i],
-        )
+        let dir = if x < self.hints[i].x + 3 { -1 } else { 1 };
+        Some([Apply, Navigate(dir), Horizontal(dir), Power, Reset, Quit][i])
     }
 }

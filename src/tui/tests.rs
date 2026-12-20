@@ -213,14 +213,17 @@ fn unreadable_state_loads_defaults_in_tui_and_prevents_cli_apply() {
         );
 
         terminal
-            .draw(|f| view::draw(f, &editor, &status, 2.))
+            .draw(|f| view::draw(f, &editor, &status, 2., icons::Icons::select(None)))
             .unwrap();
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(0, 26)].fg, ratatui::style::Color::LightRed);
+        assert_eq!(
+            buffer[(screen().message.x, screen().message.y)].fg,
+            ratatui::style::Color::LightRed
+        );
         let footer = buffer
             .content()
             .chunks_exact(100)
-            .skip(26)
+            .skip(screen().message.y.into())
             .take(2)
             .map(|row| {
                 row.iter()
@@ -357,15 +360,15 @@ fn legacy_state_survives_partial_write() {
 
 #[test]
 fn render_status_and_sensor_failure() {
-    for (width, height) in [(100, 30), (140, 40)] {
+    for (width, height) in [(100, 30), (120, 36), (140, 40)] {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         let editor = Editor::default();
         for (status, expected) in [
-            (Fake::default().status(), "43 °C"),
+            (Fake::default().status(), "43°C"),
             (Err("test".into()), "Sensör: test"),
         ] {
             terminal
-                .draw(|f| view::draw(f, &editor, &status, 2.))
+                .draw(|f| view::draw(f, &editor, &status, 2., icons::Icons::select(None)))
                 .unwrap();
             let text: String = terminal
                 .backend()
@@ -380,30 +383,48 @@ fn render_status_and_sensor_failure() {
             let center = (p.x + p.width / 2, p.y + p.height / 2);
             assert_eq!(buffer[center].symbol(), "▀");
             assert_eq!(buffer[center].fg, ratatui::style::Color::Rgb(255, 255, 255));
-            for x in p.x..p.right() {
-                for y in p.y..p.bottom() {
+            for x in areas.ring.x..areas.ring.right() {
+                for y in areas.ring.y..areas.ring.bottom() {
                     let cell = &buffer[(x, y)];
-                    if (x, y) == areas.marker(editor.hsv) {
-                        assert_eq!(cell.symbol(), "○");
-                        continue;
-                    }
                     assert_eq!(cell.symbol(), "▀");
-                    for (pixel, ink) in areas.pixels(x, y).into_iter().zip([cell.fg, cell.bg]) {
-                        let [r, g, b] = pixel.map_or([24, 27, 33], |c| c.channels());
+                    for ((pixel, ink), offset) in areas
+                        .pixels(x, y)
+                        .into_iter()
+                        .zip([cell.fg, cell.bg])
+                        .zip([-0.25, 0.25])
+                    {
+                        if view::marker_pixel(areas.marker(editor.hsv), x, y, offset) {
+                            assert_eq!(ink, ratatui::style::Color::Rgb(231, 235, 240));
+                            continue;
+                        }
+                        let [r, g, b] = pixel.map_or(
+                            if areas.rim(x, y, offset) {
+                                [51, 53, 58]
+                            } else {
+                                [11, 13, 16]
+                            },
+                            |c| c.channels(),
+                        );
                         assert_eq!(ink, ratatui::style::Color::Rgb(r, g, b));
                     }
                 }
             }
             for label in [
-                "Sol",
-                "Orta",
-                "Sağ",
+                "CONTROL CENTER",
+                "TANIMLAR",
+                "Tanım ekle",
+                "[Enter]",
+                "[↑][↓]",
+                "[←][→]",
+                "[Space]",
+                "[R]",
+                "[q]",
                 expected,
                 "#FF0000",
                 "Bölge A",
                 "Bölge B",
                 "Bölge C",
-                "2/2",
+                "100%",
                 "Parlaklık",
             ] {
                 assert!(text.contains(label), "{label}: {text}");
@@ -415,10 +436,17 @@ fn render_status_and_sensor_failure() {
                     .into_iter()
                     .zip(["Statik", "Nefes", "Renkli döngü", "Dinamik ışık"])
             {
-                let label: String = (row.x..row.right())
-                    .map(|x| buffer[(x, row.y)].symbol())
-                    .collect();
-                assert_eq!(label.trim_end_matches('>').trim(), expected);
+                let label = (row.y + 1..row.bottom())
+                    .map(|y| {
+                        (row.x..row.right())
+                            .map(|x| buffer[(x, y)].symbol())
+                            .collect::<String>()
+                            .trim()
+                            .to_owned()
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                assert_eq!(label.trim(), expected);
             }
             assert!(!text.contains("Efekt "));
         }
@@ -428,7 +456,15 @@ fn render_status_and_sensor_failure() {
 fn small_terminal_shows_resize_hint() {
     let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
     terminal
-        .draw(|f| view::draw(f, &Editor::default(), &Fake::default().status(), 2.))
+        .draw(|f| {
+            view::draw(
+                f,
+                &Editor::default(),
+                &Fake::default().status(),
+                2.,
+                icons::Icons::select(None),
+            )
+        })
         .unwrap();
     let text: String = terminal
         .backend()
@@ -755,7 +791,8 @@ fn brightness_hit_area_spans_label_and_value() {
     for w in [100, 128] {
         let l = layout::areas(Rect::new(0, 0, w, 30), 2.).unwrap();
         let s = l.slider;
-        for y in s.y - 1..=s.y + 1 {
+        {
+            let y = s.y;
             for x in l.panel.x + 1..l.panel.right() - 1 {
                 assert!(matches!(l.hit(x, y), Some(Hit::Level(0..=2))));
             }
@@ -776,28 +813,38 @@ fn compact_screen_keeps_focus_messages_and_hex_visible() {
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
     let mut e = Editor::default();
     let l = screen();
-    assert!(l.keys.iter().all(|r| r.width >= 17));
+    assert!(l.keys.iter().all(|r| r.width >= 11));
     for focus in [0, 3, 4] {
         e.focus = focus;
         terminal
-            .draw(|f| view::draw(f, &e, &Fake::default().status(), 2.))
+            .draw(|f| {
+                view::draw(
+                    f,
+                    &e,
+                    &Fake::default().status(),
+                    2.,
+                    icons::Icons::select(None),
+                )
+            })
             .unwrap();
         let b = terminal.backend().buffer();
         let marker = match focus {
             3 => &b[(l.panel.x + 1, l.effects[0].y - 1)],
             4 => &b[(l.panel.x + 1, l.slider.y - 1)],
-            _ => b.content().iter().find(|c| c.symbol() == "›").unwrap(),
+            _ => &b[(l.tabs[0].x + l.tabs[0].width / 2, l.tabs[0].y)],
         };
         assert_eq!(marker.fg, Color::Rgb(83, 222, 244));
-        assert!(b.content().iter().any(
-            |c| c.symbol() == "B" && c.modifier.contains(Modifier::BOLD | Modifier::UNDERLINED)
-        ));
+        assert!(
+            b.content()
+                .iter()
+                .any(|c| c.symbol() == "B" && c.modifier.contains(Modifier::BOLD))
+        );
         let text: String = b.content().iter().map(|c| c.symbol()).collect();
         assert!(text.contains("#FF0000"));
         assert!(text.contains("x Hex"));
         assert!(!text.contains("[x] Hex"));
         assert!(text.contains("Parlaklık: ["));
-        assert!(text.contains("[ ] Hepsini seç"));
+        assert!(text.contains("[OFF] Hepsini seç"));
         assert!(text.contains("[ON]"));
     }
     e.toggle();
@@ -806,18 +853,26 @@ fn compact_screen_keeps_focus_messages_and_hex_visible() {
     e.press(key(Char('d')), &mut Fake::default(), &TempDir::new().0);
     e.key(key(Char('x')));
     terminal
-        .draw(|f| view::draw(f, &e, &Fake::default().status(), 2.))
+        .draw(|f| {
+            view::draw(
+                f,
+                &e,
+                &Fake::default().status(),
+                2.,
+                icons::Icons::select(None),
+            )
+        })
         .unwrap();
     let b = terminal.backend().buffer();
     let text: String = b.content().iter().map(|c| c.symbol()).collect();
     for label in [
         "[OFF]",
-        "[x] Hepsini seç",
-        "EFEKT · Kapalı",
+        "[ON] Hepsini seç",
+        "[OFF] LED açık/kapalı",
         "#______",
         "TANIMLAR",
         "● Tanım 1",
-        "+ Tanım ekle",
+        "\u{F0415} Tanım ekle",
         "\"Tanım 1\" silinsin mi? Tekrar Del/d",
         "RRGGBB   Enter",
         "Enter onayla",
@@ -826,9 +881,12 @@ fn compact_screen_keeps_focus_messages_and_hex_visible() {
     }
     assert_eq!(b[(l.message.x, l.message.y)].fg, Color::Yellow);
     assert_eq!(b[(l.all.x, l.all.y)].fg, Color::Rgb(255, 138, 30));
-    assert_ne!(b[(0, l.message.y)].bg, b[(0, l.message.bottom())].bg);
+    assert_eq!(b[(0, l.message.y)].bg, b[(0, l.message.bottom())].bg);
     for r in l.effects {
-        assert_eq!(b[(r.x + 1, r.y)].fg, Color::Rgb(111, 119, 133));
+        assert_eq!(
+            b[(r.x + r.width / 2 - 1, r.y)].fg,
+            Color::Rgb(111, 119, 133)
+        );
     }
 }
 
@@ -856,11 +914,11 @@ fn wheel_geometry_and_value_endpoints() {
         let l = layout::areas(Rect::new(0, 0, width, height), 2.).unwrap();
         let w = l.wheel;
         assert_eq!(w.width, 2 * w.height);
-        assert!((6..=14).contains(&w.height));
+        assert!((6..=29).contains(&w.height));
         assert_eq!(l.panel.intersection(w), w);
         assert_eq!(l.panel.intersection(l.value), l.value);
         assert!(w.y > l.effects[3].y + 1);
-        assert_eq!(w.bottom(), l.value.y);
+        assert!(l.ring.bottom() <= l.value.y);
         assert!(l.value.y < l.slider.y - 1);
         assert_eq!(l.hit(w.x, w.y), None);
         let hsv = Hsv::from_rgb(Rgb::from_channels([0, 255, 0]), 0.);
@@ -1002,27 +1060,41 @@ fn wheel_cells_round_trip_through_the_rendered_colors() {
         _ => panic!("expected RGB"),
     };
     for aspect in [1.2, 2., 2.36, 3.5] {
-        for (width, height) in [(100, 30), (140, 40)] {
+        for (width, height) in [(100, 30), (120, 36), (140, 40)] {
             let screen = Rect::new(0, 0, width, height);
             let l = layout::areas(screen, aspect).unwrap();
             let w = l.wheel;
-            assert!((6..=14).contains(&w.height));
+            assert!((6..=29).contains(&w.height));
             assert_eq!(screen.intersection(l.panel), l.panel);
             assert_eq!(l.panel.intersection(w), w);
-            assert!(l.hex.width >= 7 && l.hex.x > w.right());
+            assert!(l.hex.width >= 7 && l.hex.y > l.value.y);
             assert!(l.value.y < l.slider.y - 1);
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             let mut e = Editor::default();
             let status = Fake::default().status();
             terminal
-                .draw(|f| view::draw(f, &e, &status, aspect))
+                .draw(|f| view::draw(f, &e, &status, aspect, icons::Icons::select(None)))
                 .unwrap();
-            let buffer = terminal.backend().buffer();
+            // Move the outline away to inspect the colors underneath it.
+            let marker = l.marker(e.hsv);
+            let original = terminal.backend().buffer().clone();
+            e.hsv.s = 0.;
+            terminal
+                .draw(|f| view::draw(f, &e, &status, aspect, icons::Icons::select(None)))
+                .unwrap();
+            let centered = terminal.backend().buffer();
             let mut bounds = None::<Rect>;
             for y in w.y..w.bottom() {
                 for x in w.x..w.right() {
-                    let cell = &buffer[(x, y)];
-                    let panel = Color::Rgb(24, 27, 33);
+                    let covered = [-0.25, 0.25]
+                        .into_iter()
+                        .any(|offset| view::marker_pixel(marker, x, y, offset));
+                    let cell = if covered {
+                        &centered[(x, y)]
+                    } else {
+                        &original[(x, y)]
+                    };
+                    let panel = Color::Rgb(11, 13, 16);
                     if cell.fg != panel || cell.bg != panel {
                         let r = Rect::new(x, y, 1, 1);
                         bounds = Some(bounds.map_or(r, |b| b.union(r)));
@@ -1041,11 +1113,7 @@ fn wheel_cells_round_trip_through_the_rendered_colors() {
                     let top = channels(cell.fg);
                     let bottom = channels(cell.bg);
                     for i in 0..3 {
-                        let shown = if cell.symbol() == "○" {
-                            bottom[i]
-                        } else {
-                            (top[i] + bottom[i]) / 2
-                        };
+                        let shown = (top[i] + bottom[i]) / 2;
                         assert!(
                             selected[i].abs_diff(shown) <= 1,
                             "{aspect} {w:?} {x} {y} {selected:?} {shown}"
@@ -1061,9 +1129,17 @@ fn wheel_cells_round_trip_through_the_rendered_colors() {
             assert_eq!(e.hsv.v, 1.);
             assert_eq!(e.keyboard.colors[0].channels(), [255; 3]);
             terminal
-                .draw(|f| view::draw(f, &e, &status, aspect))
+                .draw(|f| view::draw(f, &e, &status, aspect, icons::Icons::select(None)))
                 .unwrap();
-            assert_eq!(terminal.backend().buffer()[center].symbol(), "○");
+            let b = terminal.backend().buffer();
+            assert_eq!(b[center].symbol(), "▀");
+            assert_eq!(b[center].fg, Color::Rgb(255, 255, 255));
+            assert_eq!(b[center].bg, b[center].fg);
+            for dx in [-1, 1] {
+                let side = &b[(center.0.checked_add_signed(dx).unwrap(), center.1)];
+                assert_eq!(side.fg, Color::Rgb(11, 13, 16));
+                assert_eq!(side.bg, side.fg);
+            }
         }
     }
 }
@@ -1071,7 +1147,15 @@ fn wheel_cells_round_trip_through_the_rendered_colors() {
 fn rendered(editor: &Editor) -> String {
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
     terminal
-        .draw(|frame| view::draw(frame, editor, &Fake::default().status(), 2.))
+        .draw(|frame| {
+            view::draw(
+                frame,
+                editor,
+                &Fake::default().status(),
+                2.,
+                icons::Icons::select(None),
+            )
+        })
         .unwrap();
     terminal
         .backend()
@@ -1332,7 +1416,8 @@ fn adding_while_off_preserves_power_and_limit() {
     let d = TempDir::new();
     let mut e = Editor::load(&d.0);
     let mut f = Fake::default();
-    assert!(matches!(e.notice, Notice::Warning));
+    assert!(e.message.is_empty());
+    assert!(!e.damaged_presets);
     e.press(key(Char('3')), &mut f, &d.0);
     let on = e.keyboard;
     e.press(key(Char(' ')), &mut f, &d.0);
@@ -1364,4 +1449,376 @@ fn failed_preset_save_keeps_the_editor_list() {
     assert_eq!(e.active, None);
     assert_eq!(fs::read_dir(&d.0).unwrap().count(), 1);
     assert!(f.writes().is_empty());
+}
+
+#[test]
+fn layout_bounds_and_pointer_targets() {
+    fn disjoint(parent: Rect, children: &[Rect]) {
+        for (i, &r) in children.iter().enumerate() {
+            assert!(!r.is_empty());
+            assert_eq!(parent.intersection(r), r);
+            for &other in &children[..i] {
+                assert!(!r.intersects(other), "{r:?} overlaps {other:?}");
+            }
+        }
+    }
+    for (w, h) in [(100, 30), (120, 36), (140, 40), (101, 39), (115, 31)] {
+        for aspect in [1.2, 2., 2.36, 3.5] {
+            let a = Rect::new(3, 4, w, h);
+            let l = layout::areas(a, aspect).unwrap();
+            disjoint(
+                a,
+                &[
+                    l.quit, l.sidebar, l.laptop, l.panel, l.message, l.footer, l.tabs[0],
+                    l.tabs[1], l.tabs[2],
+                ],
+            );
+            disjoint(l.laptop, &l.keys);
+            disjoint(l.footer, &l.hints);
+            let mut menu = l.menu.to_vec();
+            menu.push(l.led_control);
+            disjoint(l.sidebar, &menu);
+            let mut controls = l.effects.to_vec();
+            controls.extend([l.power, l.all, l.ring, l.value, l.hex, l.brightness]);
+            disjoint(l.panel, &controls);
+            assert!((11..=15).contains(&l.columns.iter().sum::<u16>()));
+            let check = |r: Rect, expected: Hit| {
+                for x in r.x..r.right() {
+                    for y in r.y..r.bottom() {
+                        assert_eq!(l.hit(x, y), Some(expected));
+                    }
+                }
+            };
+            for (i, r) in l.keys.into_iter().enumerate() {
+                assert_eq!(r.height, 12);
+                assert!((2 * l.columns[i]..=4 * l.columns[i]).contains(&r.width));
+                check(r, Hit::Zone(i));
+                check(l.tabs[i], Hit::Zone(i));
+                assert_eq!(l.hit(l.stops()[i], l.slider.y), Some(Hit::Level(i as i8)));
+            }
+            for (i, r) in l.menu.into_iter().enumerate() {
+                check(r, Hit::Sidebar(i));
+            }
+            for (r, &(effect, _)) in l.effects.into_iter().zip(Effect::active()) {
+                check(r, Hit::Effect(effect));
+            }
+            for (r, hit) in [
+                (l.power, Hit::Power),
+                (l.all, Hit::All),
+                (l.hex, Hit::Hex),
+                (l.quit, Hit::Quit),
+                (l.tab_hint, Hit::Tab),
+                (l.led_control, Hit::LedControl),
+                (l.hints[0], Hit::Apply),
+                (l.hints[3], Hit::Power),
+                (l.hints[4], Hit::Reset),
+                (l.hints[5], Hit::Quit),
+            ] {
+                check(r, hit);
+            }
+            for (i, r) in [(1, l.hints[1]), (2, l.hints[2])] {
+                for (dx, d) in [(0, -1), (3, 1)] {
+                    check(
+                        Rect::new(r.x + dx, r.y, 3, 1),
+                        if i == 1 {
+                            Hit::Navigate(d)
+                        } else {
+                            Hit::Horizontal(d)
+                        },
+                    );
+                }
+            }
+            for x in l.value.x..l.value.right() {
+                assert_eq!(l.hit(x, l.value.y), Some(Hit::Value(x)));
+            }
+            assert_eq!(l.hit(l.wheel.x + l.wheel.width / 2, l.ring.y), None);
+        }
+    }
+}
+
+#[test]
+fn icon_modes_and_rendered_fallbacks() {
+    use icons::Icons;
+    let nerd = Icons::select(None);
+    assert_eq!(nerd, Icons::select(Some("nerd")));
+    assert_eq!(nerd, Icons::select(Some("invalid")));
+    assert_eq!(
+        nerd.effects.map(u32::from),
+        [0xF05A8, 0xF059D, 0xF049F, 0xF078D]
+    );
+    assert_eq!(
+        [
+            nerd.led,
+            nerd.palette,
+            nerd.add,
+            nerd.logo,
+            nerd.temperature,
+            nerd.fan
+        ]
+        .map(u32::from),
+        [0xF1051, 0xF03D8, 0xF0415, 0xF0C2A, 0xF050F, 0xF0210]
+    );
+    for mode in ["nerd", "unicode", "ascii"] {
+        let icons = Icons::select(Some(mode));
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let e = Editor {
+            active: Some(0),
+            focus: SIDEBAR,
+            ..Editor::default()
+        };
+        terminal
+            .draw(|f| view::draw(f, &e, &Fake::default().status(), 2., icons))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        for icon in icons.effects.into_iter().chain([
+            icons.led,
+            icons.palette,
+            icons.add,
+            icons.logo,
+            icons.temperature,
+            icons.fan,
+        ]) {
+            assert!(text.contains(&format!("{icon} ")));
+        }
+        if mode != "nerd" {
+            assert!(!text.chars().any(
+                |c| matches!(c as u32,0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
+            ));
+            assert!(text.contains("+ Tanım ekle"));
+        }
+        if mode == "ascii" {
+            // Only Turkish prose, the temperature unit, borders/arrows and the
+            // wheel's half-pixel raster are exempt. Markers are icons too.
+            for c in text.chars() {
+                assert!(
+                    c.is_ascii()
+                        || "ıİşŞğĞüÜçÇöÖ°↑↓←→▀".contains(c)
+                        || ('\u{2500}'..='\u{257f}').contains(&c),
+                    "{c}"
+                );
+            }
+        } else {
+            assert!(text.contains("S Kaydet · N Yeniden adlandır · Del Sil · 1-9 Hızlı geçiş"));
+        }
+    }
+}
+
+#[test]
+fn keyboard_and_slider_follow_selection_and_power() {
+    use ratatui::style::Color;
+    let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+    let l = layout::areas(Rect::new(0, 0, 120, 36), 2.).unwrap();
+    let mut e = Editor::default();
+    let status = Fake::default().status();
+    let icons = icons::Icons::select(None);
+    for (i, percent) in ["33%", "67%", "100%"].into_iter().enumerate() {
+        e.click(&l, Hit::Zone(i));
+        e.click(&l, Hit::Level(i as i8));
+        terminal
+            .draw(|f| view::draw(f, &e, &status, 2., icons))
+            .unwrap();
+        let b = terminal.backend().buffer();
+        let bar: String = (l.brightness.x..l.brightness.right())
+            .map(|x| b[(x, l.slider.y)].symbol())
+            .collect();
+        assert!(bar.contains(percent));
+        assert_eq!(b[(l.stops()[i], l.slider.y)].symbol(), "●");
+        for (j, r) in l.keys.into_iter().enumerate() {
+            let mut channels = [0; 3];
+            channels[j] = if i == j { 255 } else { 173 };
+            let [red, green, blue] = channels;
+            for dy in 0..12 {
+                let cell = &b[(r.x, r.y + dy)];
+                assert_eq!(cell.symbol(), if dy % 2 == 0 { "┌" } else { "└" });
+                assert_eq!(cell.fg, Color::Rgb(red, green, blue));
+            }
+        }
+    }
+    e.toggle();
+    terminal
+        .draw(|f| view::draw(f, &e, &status, 2., icons))
+        .unwrap();
+    for r in l.keys {
+        assert_eq!(
+            terminal.backend().buffer()[(r.x, r.y)].fg,
+            Color::Rgb(111, 119, 133)
+        );
+    }
+}
+
+#[test]
+fn compact_keyboard_and_background_fill_their_regions() {
+    use ratatui::style::Color;
+    for (width, height) in [(100, 30), (120, 36)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let l = layout::areas(Rect::new(0, 0, width, height), 2.).unwrap();
+        let mut e = Editor::default();
+        e.color(Rgb::from_channels([0; 3]));
+        terminal
+            .draw(|f| {
+                view::draw(
+                    f,
+                    &e,
+                    &Fake::default().status(),
+                    2.,
+                    icons::Icons::select(None),
+                )
+            })
+            .unwrap();
+        let b = terminal.backend().buffer();
+        for y in 0..height {
+            for x in 0..width {
+                let pos = ratatui::layout::Position::new(x, y);
+                if ![l.ring, l.value, l.effects[0], l.led_control]
+                    .iter()
+                    .any(|r| r.contains(pos))
+                {
+                    assert_eq!(b[(x, y)].bg, Color::Rgb(11, 13, 16), "{x} {y}");
+                }
+            }
+        }
+        assert_eq!(b[(l.keys[0].x, l.keys[0].y)].fg, Color::Rgb(140, 140, 140));
+        assert_eq!(e.keyboard.colors[0].channels(), [0; 3]);
+        for r in l.keys {
+            for j in 0..6 {
+                for (dy, left, right) in [(0, "┌", "┐"), (1, "└", "┘")] {
+                    let y = r.y + j * 2 + dy;
+                    assert_eq!(b[(r.x, y)].symbol(), left);
+                    assert_eq!(b[(r.right() - 1, y)].symbol(), right);
+                }
+            }
+        }
+        let r = l.keys[0];
+        assert_eq!(b[(r.x - 1, r.bottom())].symbol(), "╰");
+        assert_eq!(
+            b[(l.laptop.x + l.laptop.width / 4, l.laptop.bottom() - 2)].symbol(),
+            "╰"
+        );
+    }
+}
+
+#[test]
+fn sidebar_actions_span_every_inner_column() {
+    let l = screen();
+    let mut e = Editor::default();
+    let mut fake = Fake::default();
+    let d = TempDir::new();
+    for x in l.sidebar.x + 1..l.sidebar.right() - 1 {
+        click(&mut e, &mut fake, &d, Rect::new(x, l.led_control.y, 1, 1));
+        assert_eq!((e.focus, e.cursor), (SIDEBAR, LED_CONTROL));
+        for (i, r) in l.menu.iter().enumerate() {
+            assert_eq!(l.hit(x, r.y), Some(Hit::Sidebar(i)));
+            assert_eq!(r.y, l.led_control.y + 3 + i as u16);
+        }
+        click(&mut e, &mut fake, &d, Rect::new(x, l.menu[0].y, 1, 1));
+        assert_eq!((e.cursor, e.active), (0, Some(0)));
+    }
+}
+
+#[test]
+fn compact_footer_separates_badges_and_prioritizes_messages() {
+    let l = screen();
+    let mut e = Editor::default();
+    for focus in 0..=SIDEBAR {
+        e.focus = focus;
+        let text = rendered(&e);
+        let line = |y: u16| {
+            text.chars()
+                .skip(100 * usize::from(y))
+                .take(100)
+                .collect::<String>()
+        };
+        assert_eq!(line(l.footer.y), format!("╭{}╮", "─".repeat(98)));
+        assert!(line(l.message.y).starts_with(" Tab Odak"));
+        assert!(line(0).contains("2425 RPM"));
+        assert!(line(0).contains("2588 RPM"));
+        let bar = line(l.footer.y + 1);
+        assert!(bar.contains("[Enter] Uygula"));
+        for key in ["[↑]", "[←]", "[Space]", "[R]", "[q]"] {
+            assert!(bar.contains(&format!("  {key}")), "{bar}");
+        }
+    }
+    e.notify(Notice::Info, "Deneme");
+    let text = rendered(&e);
+    assert!(text.contains(" Deneme"));
+    assert!(!text.contains("Tab Odak"));
+    assert!(!text.contains("S Kaydet"));
+    click(&mut e, &mut Fake::default(), &TempDir::new(), l.tab_hint);
+    assert_eq!(e.focus, SIDEBAR);
+    e.message.clear();
+    click(&mut e, &mut Fake::default(), &TempDir::new(), l.tab_hint);
+    assert_eq!(e.focus, 0);
+}
+
+#[test]
+fn missing_presets_are_silent_but_invalid_presets_warn() {
+    let d = TempDir::new();
+    let e = Editor::load(&d.0);
+    assert!(e.message.is_empty() && e.message_until.is_none());
+    assert_eq!(e.presets, Presets::default());
+    fs::write(d.0.join("presets"), "broken").unwrap();
+    let e = Editor::load(&d.0);
+    assert!(matches!(e.notice, Notice::Warning));
+    assert!(!e.message.is_empty());
+}
+
+#[test]
+fn wheel_edge_has_only_background_hue_or_annulus_and_marker_is_centered() {
+    use ratatui::style::Color;
+    let bg = Color::Rgb(11, 13, 16);
+    let rim = Color::Rgb(51, 53, 58);
+    for (width, height) in [(100, 30), (120, 36)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let l = layout::areas(Rect::new(0, 0, width, height), 2.).unwrap();
+        let mut e = Editor::default();
+        let w = l.wheel;
+        let center = (w.x + w.width / 2, w.y + w.height / 2);
+        e.click(&l, Hit::Wheel(center.0, center.1));
+        terminal
+            .draw(|f| {
+                view::draw(
+                    f,
+                    &e,
+                    &Fake::default().status(),
+                    2.,
+                    icons::Icons::select(None),
+                )
+            })
+            .unwrap();
+        let b = terminal.backend().buffer();
+        let mut ring_pixels = 0;
+        for y in l.ring.y..l.ring.bottom() {
+            for x in l.ring.x..l.ring.right() {
+                let cell = &b[(x, y)];
+                for (half, ink) in [(-0.5, cell.fg), (0.5, cell.bg)] {
+                    let dx = f32::from(x) - f32::from(center.0);
+                    let dy = 2. * (f32::from(y) - f32::from(center.1)) + half;
+                    let edge = (dx + 0.5).hypot(dy) - f32::from(w.width) / 2.;
+                    if (0.65..=1.75).contains(&edge) {
+                        assert_eq!(ink, rim);
+                        ring_pixels += 1;
+                    } else if edge > 0.5 {
+                        assert_eq!(ink, bg);
+                    } else if edge >= -0.5 {
+                        let Color::Rgb(r, g, b) = ink else {
+                            panic!("expected RGB")
+                        };
+                        assert!(ink == bg || r.max(g).max(b) == 255);
+                    }
+                    if dx.abs() <= 2. && dy.abs() <= 2.5 {
+                        let outline =
+                            matches!((dx.abs() as u16, (dy.abs() * 2.) as u16), (1, 1) | (0, 3));
+                        assert_eq!(ink == bg, outline, "{dx} {dy}");
+                    }
+                }
+            }
+        }
+        assert!(ring_pixels > usize::from(w.width) * 2);
+    }
 }

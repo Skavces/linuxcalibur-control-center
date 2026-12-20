@@ -1,4 +1,5 @@
 mod hsv;
+mod icons;
 mod layout;
 #[cfg(test)]
 mod tests;
@@ -109,10 +110,6 @@ impl Editor {
         };
         match Presets::read(directory) {
             Ok(Some(presets)) => editor.presets = presets,
-            Ok(None) if editor.message.is_empty() => editor.notify(
-                Notice::Warning,
-                "Tanım dosyası bulunamadı, örnekler yüklendi",
-            ),
             Ok(None) => {}
             Err(error) => {
                 editor.damaged_presets = true;
@@ -595,7 +592,9 @@ impl Editor {
             }
             Event::Mouse(m) => {
                 let Some(areas) = areas else { return false };
-                let hit = areas.hit(m.column, m.row);
+                let hit = areas
+                    .hit(m.column, m.row)
+                    .filter(|hit| *hit != Hit::Tab || self.message.is_empty());
                 match m.kind {
                     Down(Left) if m.modifiers.is_empty() => {
                         let Some(hit) = hit else { return false };
@@ -748,6 +747,7 @@ fn restore() -> io::Result<()> {
 
 pub fn run(transport: &mut dyn Transport, directory: &Path) -> Result<(), String> {
     let mut editor = Editor::load(directory);
+    let icons = icons::Icons::select(std::env::var("EXCALIBUR_ICONS").ok().as_deref());
     let previous = std::sync::Arc::new(panic::take_hook());
     let on_panic = std::sync::Arc::clone(&previous);
     panic::set_hook(Box::new(move |info| {
@@ -777,7 +777,7 @@ pub fn run(transport: &mut dyn Transport, directory: &Path) -> Result<(), String
                         aspect = terminal_aspect();
                         measured_area = Some(frame.area());
                     }
-                    view::draw(frame, &editor, &status, aspect)
+                    view::draw(frame, &editor, &status, aspect, icons)
                 })?
                 .area;
             let wake = editor.wake(next);
