@@ -1,4 +1,4 @@
-use crate::model::{LedSettings, Status};
+use crate::model::{LedSettings, PowerMode, Status};
 use std::fmt::Write as _;
 
 pub type Frame = [u8; 32];
@@ -17,6 +17,15 @@ fn encode(header: [u8; 4], args: [u32; 5]) -> Frame {
 
 pub fn status_request() -> Frame {
     encode(STATUS_HEADER, [0; 5])
+}
+
+pub fn bios_request() -> Frame {
+    encode([0, 0xfa, 1, 2], [0; 5])
+}
+
+// Reading this function can reset the mode on some firmware.
+pub fn power_request(mode: PowerMode) -> Frame {
+    encode([0, 0xfb, 0, 3], [mode as u32, 0, 0, 0, 0])
 }
 
 pub fn led_requests(settings: LedSettings) -> impl Iterator<Item = (u32, Frame)> {
@@ -52,7 +61,7 @@ pub fn check_response(response: &str) -> Result<(), String> {
     }
 }
 
-pub fn decode_status(response: &str) -> Result<Status, String> {
+fn decode_frame(response: &str) -> Result<Frame, String> {
     check_response(response)?;
     let body = response_text(response)
         .strip_prefix('{')
@@ -76,6 +85,21 @@ pub fn decode_status(response: &str) -> Result<Status, String> {
     if tokens.next().is_some() {
         return Err("ACPI response has more than 32 bytes".into());
     }
+    Ok(frame)
+}
+
+pub fn decode_bios(response: &str) -> Result<(u16, u32), String> {
+    let frame = decode_frame(response)?;
+    if frame[2..4] != [1, 2] || frame == bios_request() {
+        return Err("unexpected ACPI BIOS response header".into());
+    }
+    let version = u16::from_le_bytes([frame[0], frame[1]]);
+    let (words, _) = frame.as_chunks::<4>();
+    Ok((version, u32::from_le_bytes(words[1])))
+}
+
+pub fn decode_status(response: &str) -> Result<Status, String> {
+    let frame = decode_frame(response)?;
     if !frame.starts_with(&STATUS_HEADER) {
         return Err("unexpected ACPI status response header".into());
     }

@@ -317,6 +317,9 @@ fn legacy_state_survives_partial_write() {
     #[derive(Default)]
     struct FailMiddle(Vec<Zone>);
     impl Transport for FailMiddle {
+        fn set_power(&mut self, _: PowerMode) -> Result<(), String> {
+            Err("reddedildi".into())
+        }
         fn status(&mut self) -> Result<Status, String> {
             unreachable!()
         }
@@ -644,18 +647,22 @@ fn off_color_and_keyboard_coalescing() {
     assert_eq!(zones(&f), [5, 4, 3, 5, 5]);
 }
 
+struct Reject;
+impl Transport for Reject {
+    fn set_power(&mut self, _: PowerMode) -> Result<(), String> {
+        Err("reddedildi".into())
+    }
+    fn status(&mut self) -> Result<Status, String> {
+        unreachable!()
+    }
+    fn set_led(&mut self, led: LedSettings) -> Result<(), String> {
+        assert_eq!(led.zone, Zone::Key3);
+        Err("reddedildi".into())
+    }
+}
+
 #[test]
 fn failed_live_edit_restores_loaded_color_and_preserves_state() {
-    struct Reject;
-    impl Transport for Reject {
-        fn status(&mut self) -> Result<Status, String> {
-            unreachable!()
-        }
-        fn set_led(&mut self, led: LedSettings) -> Result<(), String> {
-            assert_eq!(led.zone, Zone::Key3);
-            Err("reddedildi".into())
-        }
-    }
     let d = TempDir::new();
     let old = "keyboard-v1\n010203\n040506\n070809\n1\n6\n";
     fs::write(d.0.join("state"), old).unwrap();
@@ -1497,6 +1504,12 @@ fn layout_bounds_and_pointer_targets() {
             disjoint(l.footer, &l.hints);
             let mut menu = l.menu.to_vec();
             menu.push(l.led_control);
+            menu.extend(l.modes);
+            menu.push(Rect {
+                y: l.modes[0].y - 1,
+                ..l.modes[0]
+            });
+            assert_eq!(l.modes[2].bottom(), l.sidebar.bottom() - 1);
             disjoint(l.sidebar, &menu);
             let mut controls = l.effects.to_vec();
             controls.extend([l.power, l.all, l.ring, l.value, l.hex, l.brightness]);
@@ -1518,6 +1531,9 @@ fn layout_bounds_and_pointer_targets() {
             }
             for (i, r) in l.menu.into_iter().enumerate() {
                 check(r, Hit::Sidebar(i));
+            }
+            for (i, r) in l.modes.into_iter().enumerate() {
+                check(r, Hit::PowerMode(i));
             }
             for (r, &(effect, _)) in l.effects.into_iter().zip(Effect::active()) {
                 check(r, Hit::Effect(effect));
@@ -1936,5 +1952,111 @@ fn unicode_icons_are_single_cell() {
             "{glyph}"
         );
         assert!(!matches!(glyph, '♨' | '✣'));
+    }
+}
+
+#[test]
+fn system_mode_click_keys_and_failed_write() {
+    let d = TempDir::new();
+    let mut fake = Fake::default();
+    let mut e = Editor::load(&d.0);
+    assert_eq!(e.power, None);
+    assert!(!rendered(&e).contains("● Ofis"));
+    click(&mut e, &mut fake, &d, screen().modes[0]);
+    assert_eq!(fake.writes(), &[protocol::power_request(PowerMode::Office)]);
+    assert_eq!(State::power(&d.0), Ok(Some(PowerMode::Office)));
+    let mut e = Editor::load(&d.0);
+    assert!(rendered(&e).contains("● Ofis"));
+    e.flush_due(Instant::now(), &mut fake, &d.0);
+    assert_eq!(fake.writes().len(), 1);
+    e.press(key(BackTab), &mut fake, &d.0);
+    for _ in 0..e.presets.0.len() {
+        e.press(key(Down), &mut fake, &d.0);
+    }
+    assert_eq!(e.key(key(Enter)), Action::Change(Change::Add));
+    for mode in PowerMode::ALL {
+        e.press(key(Down), &mut fake, &d.0);
+        assert_eq!(e.key(key(Enter)), Action::Power(mode));
+    }
+    assert_eq!(fake.writes().len(), 1);
+    e.press(key(Enter), &mut fake, &d.0);
+    assert_eq!(
+        fake.writes()[1],
+        protocol::power_request(PowerMode::Performance)
+    );
+    assert!(rendered(&e).contains("● Yüksek Performans"));
+    e.press(key(Up), &mut fake, &d.0);
+    e.press(key(Enter), &mut Reject, &d.0);
+    assert!(matches!(e.notice, Notice::Error));
+    assert!(e.message.contains("reddedildi"));
+    assert_eq!(e.power, Some(PowerMode::Performance));
+    assert_eq!(State::power(&d.0), Ok(e.power));
+    assert!(!d.0.join("state").exists());
+}
+
+#[test]
+fn damaged_power_warns_and_full_sidebar_fits() {
+    let d = TempDir::new();
+    fs::write(d.0.join("power"), "bad").unwrap();
+    let mut e = Editor::load(&d.0);
+    assert!(matches!(e.notice, Notice::Warning));
+    assert!(e.message.contains("Sistem modu"));
+    assert_eq!(e.power, None);
+    while e.presets.0.len() < crate::presets::MAX {
+        e.change(Change::Add, &d.0).unwrap();
+    }
+    let l = screen();
+    let text = rendered(&e);
+    let row = |y: u16| {
+        text.chars()
+            .skip(100 * y as usize + 1)
+            .take(19)
+            .collect::<String>()
+    };
+    assert!(row(l.menu[crate::presets::MAX].y).contains("Tanım ekle"));
+    assert!(row(l.modes[0].y - 1).contains("SİSTEM MODU"));
+    for (i, r) in l.modes.iter().enumerate() {
+        assert!(row(r.y).contains(&PowerMode::ALL[i].to_string()));
+        assert_eq!(l.hit(r.x, r.y), Some(Hit::PowerMode(i)));
+    }
+}
+
+#[test]
+fn rapl_refresh_and_sensor_width_fallback() {
+    let d = TempDir::new();
+    let pl2 = d.0.join("constraint_1_power_limit_uw");
+    fs::write(d.0.join("constraint_0_power_limit_uw"), "45000000\n").unwrap();
+    assert_eq!(rapl_limits(&d.0), None);
+    fs::write(&pl2, "invalid").unwrap();
+    assert_eq!(rapl_limits(&d.0), None);
+    fs::write(&pl2, "80000000\n").unwrap();
+    let e = Editor {
+        limits: rapl_limits(&d.0),
+        ..Editor::default()
+    };
+    assert_eq!(e.limits, Some([45., 80.]));
+    for width in [100, 140] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 30)).unwrap();
+        terminal
+            .draw(|f| {
+                view::draw(
+                    f,
+                    &e,
+                    &Fake::default().status(),
+                    2.,
+                    icons::Icons::select(None),
+                )
+            })
+            .unwrap();
+        let line: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .take(width as usize)
+            .map(|c| c.symbol())
+            .collect();
+        assert!(line.contains("2588 RPM"), "{line}");
+        assert_eq!(line.contains("PL1 45 W · PL2 80 W"), width == 140);
     }
 }

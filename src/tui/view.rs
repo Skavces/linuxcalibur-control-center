@@ -1,5 +1,5 @@
 use super::{Editor, Notice, icons::Icons, layout::*};
-use crate::model::{Effect, Rgb, Status};
+use crate::model::{Effect, PowerMode, Rgb, Status};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -68,18 +68,17 @@ pub(super) fn draw(
             let cpu = format!("CPU {} {}°C", icons.temperature, s.cpu_c);
             let gpu = format!("GPU {} {}°C", icons.temperature, s.gpu_c);
             let fan = icons.fan;
-            [
-                format!(
-                    "{cpu} {fan} {} RPM  {gpu} {fan} {} RPM",
-                    s.cpu_rpm, s.gpu_rpm
-                ),
-                format!("{cpu}  {gpu}"),
-                cpu,
-            ]
-            .into_iter()
-            .map(Line::from)
-            .find(|line| line.width() <= usize::from(slot.width))
-            .unwrap_or_default()
+            let full = format!(
+                "{cpu} {fan} {} RPM  {gpu} {fan} {} RPM",
+                s.cpu_rpm, s.gpu_rpm
+            );
+            e.limits
+                .map(|[pl1, pl2]| format!("{full}  PL1 {pl1} W · PL2 {pl2} W"))
+                .into_iter()
+                .chain([full, format!("{cpu}  {gpu}"), cpu])
+                .map(Line::from)
+                .find(|line| line.width() <= usize::from(slot.width))
+                .unwrap_or_default()
         }
         Err(reason) => Line::from(format!("Sensör: {reason}")),
     };
@@ -127,19 +126,41 @@ fn sidebar(f: &mut Frame, e: &Editor, l: &Areas, icons: Icons) {
         } else {
             format!(" {} Tanım ekle", icons.add)
         };
-        let ink = if selected {
-            FOCUS
-        } else if active {
-            ORANGE
-        } else {
-            TEXT
-        };
-        let mut item = Paragraph::new(label).fg(ink);
-        if selected {
-            item = item.bg(FOCUS_BG).bold();
-        }
-        f.render_widget(item, r);
+        sidebar_item(f, r, label, selected, active);
     }
+    f.render_widget(
+        Line::from(" SİSTEM MODU").fg(MUTED).bold(),
+        Rect {
+            y: l.modes[0].y - 1,
+            ..l.modes[0]
+        },
+    );
+    for (i, mode) in PowerMode::ALL.into_iter().enumerate() {
+        let active = e.power == Some(mode);
+        let mark = if active { icons.dot } else { ' ' };
+        sidebar_item(
+            f,
+            l.modes[i],
+            format!("{mark} {mode}"),
+            focused && e.cursor == e.mode_start() + i,
+            active,
+        );
+    }
+}
+
+fn sidebar_item(f: &mut Frame, r: Rect, label: String, selected: bool, active: bool) {
+    let ink = if selected {
+        FOCUS
+    } else if active {
+        ORANGE
+    } else {
+        TEXT
+    };
+    let mut item = Paragraph::new(label).fg(ink);
+    if selected {
+        item = item.bg(FOCUS_BG).bold();
+    }
+    f.render_widget(item, r);
 }
 
 fn footer(f: &mut Frame, e: &Editor, l: &Areas, icons: Icons) {
@@ -175,7 +196,14 @@ fn footer(f: &mut Frame, e: &Editor, l: &Areas, icons: Icons) {
         if e.message.is_empty() {
             f.render_widget(Line::from("Tab Odak").fg(MUTED), l.tab_hint);
             let context = Rect::new(l.tab_hint.right() + 3, l.message.y, l.message.width - 11, 1);
-            if e.focus == super::SIDEBAR {
+            if e.focus == super::SIDEBAR && (e.mode_start()..super::LED_CONTROL).contains(&e.cursor)
+            {
+                f.render_widget(
+                    Line::from(format!("Enter Modu uygula   {} Son seçilen mod", icons.dot))
+                        .fg(MUTED),
+                    context,
+                );
+            } else if e.focus == super::SIDEBAR {
                 let hint = format!(
                     "S Kaydet {d} N Yeniden adlandır {d} Del Sil {d} 1-9 Hızlı geçiş",
                     d = icons.separator
@@ -193,6 +221,9 @@ fn footer(f: &mut Frame, e: &Editor, l: &Areas, icons: Icons) {
         for (i, (key, mut label)) in l.labels.into_iter().enumerate() {
             if i == 2 {
                 label = match e.focus {
+                    super::SIDEBAR if (e.mode_start()..super::LED_CONTROL).contains(&e.cursor) => {
+                        "Modu seç"
+                    }
                     super::SIDEBAR => "Seç / Ekle",
                     3 => "Efekt",
                     4 => "Parlaklık",

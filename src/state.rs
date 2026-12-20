@@ -1,4 +1,4 @@
-use crate::model::{Keyboard, LedSettings, Level, Zone};
+use crate::model::{Keyboard, LedSettings, Level, PowerMode, Zone};
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -88,9 +88,35 @@ impl State {
     }
 
     pub fn load(&self) -> Result<Saved, String> {
-        let contents = fs::read_to_string(&self.path)
-            .map_err(|error| format!("cannot read {}: {error}", self.path.display()))?;
-        Saved::parse(&contents).map_err(|error| format!("{}: {error}", self.path.display()))
+        self.load_optional()?
+            .ok_or_else(|| format!("cannot read {}: no saved state", self.path.display()))
+    }
+
+    pub fn load_optional(&self) -> Result<Option<Saved>, String> {
+        match fs::read_to_string(&self.path) {
+            Ok(contents) => Saved::parse(&contents)
+                .map(Some)
+                .map_err(|error| format!("{}: {error}", self.path.display())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("cannot read {}: {e}", self.path.display())),
+        }
+    }
+
+    pub fn power(directory: &Path) -> Result<Option<PowerMode>, String> {
+        let path = directory.join("power");
+        match fs::read_to_string(&path) {
+            Ok(text) => text
+                .trim()
+                .parse()
+                .map(Some)
+                .map_err(|e: String| format!("{}: {e}", path.display())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+        }
+    }
+
+    pub fn save_power(&self, mode: PowerMode) -> Result<(), String> {
+        self.replace("power", |file| writeln!(file, "{}", mode.name()))
     }
 
     pub fn keyboard(directory: &Path) -> Result<Keyboard, String> {

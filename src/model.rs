@@ -2,6 +2,49 @@ use std::fmt;
 use std::str::FromStr;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerMode {
+    Performance = 0,
+    Game = 1,
+    Office = 2,
+}
+
+impl PowerMode {
+    pub const ALL: [Self; 3] = [Self::Office, Self::Game, Self::Performance];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Performance => "performans",
+            Self::Game => "oyun",
+            Self::Office => "ofis",
+        }
+    }
+}
+
+impl FromStr for PowerMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, String> {
+        let normalized = value.replace('İ', "i");
+        Self::ALL
+            .into_iter()
+            .find(|mode| normalized.eq_ignore_ascii_case(mode.name()))
+            .ok_or_else(|| {
+                format!("invalid power mode {value:?}, expected ofis, oyun or performans")
+            })
+    }
+}
+
+impl fmt::Display for PowerMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Performance => "Yüksek Performans",
+            Self::Game => "Oyun",
+            Self::Office => "Ofis",
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Zone {
     Keyboard,
     Key3,

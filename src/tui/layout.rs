@@ -24,6 +24,7 @@ pub(super) enum Hit {
     Hex,
     LedControl,
     Sidebar(usize),
+    PowerMode(usize),
     Apply,
     Navigate(i8),
     Horizontal(i8),
@@ -33,6 +34,7 @@ pub(super) enum Hit {
 
 pub(super) struct Areas {
     pub menu: [Rect; crate::presets::MAX + 1],
+    pub modes: [Rect; 3],
     pub led_control: Rect,
     pub tabs: [Rect; 3],
     pub keys: [Rect; 3],
@@ -64,13 +66,14 @@ pub(super) fn areas(a: Rect, aspect: f32) -> Option<Areas> {
     }
     let y = a.y + 2;
     let h = a.height - 7;
-    let sidebar = Rect::new(a.x, y, (a.width / 6 + 3).min(24), h);
+    let sidebar = Rect::new(a.x, y, (a.width / 6 + 3).clamp(21, 24), h);
     let pw = if a.width < 115 { 41 } else { 42 };
     let panel = Rect::new(a.right() - pw, y, pw, h);
     let row = |dy| Rect::new(panel.x + 1, y + dy, pw - 2, 1);
     let inner = pw - 2;
     let x = sidebar.right() + 1;
-    let available = panel.x - x - 1;
+    // Keep at least 33 keyboard cells plus the four bezel columns.
+    let available = (panel.x - x - 1).max(37);
     let tab_width = ((available - 2) / 3).min(15);
     let tabs = std::array::from_fn(|i| Rect::new(x + i as u16 * (tab_width + 1), y, tab_width, 3));
 
@@ -149,6 +152,14 @@ pub(super) fn areas(a: Rect, aspect: f32) -> Option<Areas> {
         tab_hint: Rect::new(a.x + 1, footer.y - 2, 8, 1),
         menu: std::array::from_fn(|i| {
             Rect::new(sidebar.x + 1, y + 5 + i as u16, sidebar.width - 2, 1)
+        }),
+        modes: std::array::from_fn(|i| {
+            Rect::new(
+                sidebar.x + 1,
+                sidebar.bottom() - 4 + i as u16,
+                sidebar.width - 2,
+                1,
+            )
         }),
         led_control: Rect::new(sidebar.x + 1, y + 2, sidebar.width - 2, 1),
         tabs,
@@ -292,6 +303,9 @@ impl Areas {
             let stops = self.stops();
             let nearest = (0..3).min_by_key(|&i| x.abs_diff(stops[i])).unwrap();
             return Some(Level(nearest as i8));
+        }
+        if let Some(i) = self.modes.iter().position(inside) {
+            return Some(PowerMode(i));
         }
         if let Some(i) = self.menu.iter().position(inside) {
             return Some(Sidebar(i));

@@ -1,4 +1,4 @@
-use crate::model::{LedSettings, Status};
+use crate::model::{LedSettings, PowerMode, Status};
 use crate::protocol::{self, Frame};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -9,6 +9,7 @@ const BOARD_PATH: &str = "/sys/class/dmi/id/board_name";
 const SUPPORTED_BOARD: &str = "NLAK 001";
 
 pub trait Transport {
+    fn set_power(&mut self, mode: PowerMode) -> Result<(), String>;
     fn status(&mut self) -> Result<Status, String>;
     fn set_led(&mut self, settings: LedSettings) -> Result<(), String>;
 }
@@ -16,6 +17,8 @@ pub trait Transport {
 pub struct AcpiCall<'a> {
     call_path: &'a Path,
     board_path: &'a Path,
+    #[cfg(test)]
+    mock: Option<(&'a str, &'a std::cell::RefCell<Vec<String>>)>,
 }
 
 impl Default for AcpiCall<'_> {
@@ -23,6 +26,8 @@ impl Default for AcpiCall<'_> {
         Self {
             call_path: Path::new(CALL_PATH),
             board_path: Path::new(BOARD_PATH),
+            #[cfg(test)]
+            mock: None,
         }
     }
 }
@@ -42,6 +47,11 @@ impl AcpiCall<'_> {
         let path = self.call_path.display();
         let result = || {
             self.check_board()?;
+            #[cfg(test)]
+            if let Some((bios, commands)) = self.mock {
+                commands.borrow_mut().push(command.to_owned());
+                return Ok(if method == "WQAA" { bios } else { "0xf" }.to_owned());
+            }
             let mut file = OpenOptions::new()
                 .write(true)
                 .open(self.call_path)
@@ -74,6 +84,11 @@ impl AcpiCall<'_> {
         self.call("WSAA", &command).map(|_| ())
     }
 
+    fn query(&self, request: Frame) -> Result<String, String> {
+        self.submit(&request)?;
+        self.call("WQAA", r"\_SB.GWMI.WQAA 0x0")
+    }
+
     fn check_board(&self) -> Result<(), String> {
         let board = fs::read_to_string(self.board_path).map_err(|error| {
             format!(
@@ -95,8 +110,7 @@ impl Transport for AcpiCall<'_> {
     fn status(&mut self) -> Result<Status, String> {
         // The kernel module shares its reply buffer across callers.
         let _lock = self.lock()?;
-        self.submit(&protocol::status_request())?;
-        let response = self.call("WQAA", r"\_SB.GWMI.WQAA 0x0")?;
+        let response = self.query(protocol::status_request())?;
         protocol::decode_status(&response).map_err(|error| format!("WQAA: {error}"))
     }
 
@@ -108,6 +122,18 @@ impl Transport for AcpiCall<'_> {
         }
         Ok(())
     }
+
+    fn set_power(&mut self, mode: PowerMode) -> Result<(), String> {
+        let _lock = self.lock()?;
+        let response = self.query(protocol::bios_request())?;
+        let (version, _) = protocol::decode_bios(&response).map_err(|e| format!("WQAA: {e}"))?;
+        if version < 0x104 {
+            return Err(format!(
+                "Sistem modu için BIOS 0x104 veya üzeri gerekli (mevcut: {version:#x})"
+            ));
+        }
+        self.submit(&protocol::power_request(mode))
+    }
 }
 
 #[derive(Default)]
@@ -116,6 +142,11 @@ pub struct Fake {
 }
 
 impl Transport for Fake {
+    fn set_power(&mut self, mode: PowerMode) -> Result<(), String> {
+        self.writes.push(protocol::power_request(mode));
+        Ok(())
+    }
+
     fn status(&mut self) -> Result<Status, String> {
         Ok(Status {
             cpu_c: 43,
@@ -144,6 +175,102 @@ mod tests {
     use super::*;
     use crate::state::tests::TempDir;
 
+    const BIOS: &str = "{0x0d, 0x01, 0x01, 0x02, 0x0f, 0x00, 0x00, 0x00, \
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, \
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, \
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}";
+
+    #[test]
+    fn power_requires_supported_board_and_valid_bios_before_write() {
+        assert_eq!(protocol::decode_bios(BIOS), Ok((0x10d, 15)));
+        let d = TempDir::new();
+        let board = d.0.join("board");
+        let call = d.0.join("call");
+        fs::write(&call, "").unwrap();
+        let commands = std::cell::RefCell::new(Vec::new());
+        let mut acpi = AcpiCall {
+            call_path: &call,
+            board_path: &board,
+            mock: Some((BIOS, &commands)),
+        };
+        fs::write(&board, "other").unwrap();
+        assert!(acpi.set_power(PowerMode::Office).is_err());
+        assert!(commands.borrow().is_empty());
+        fs::write(&board, SUPPORTED_BOARD).unwrap();
+        for (response, allowed) in [
+            (BIOS.replacen("0x0d", "0x03", 1), false),
+            (BIOS.replacen("0x0d", "0x04", 1), true),
+            (BIOS.to_owned(), true),
+            (BIOS.replacen("0x02", "0x03", 1), false),
+            (
+                BIOS.replace(
+                    "0x0d, 0x01, 0x01, 0x02, 0x0f",
+                    "0x00, 0xfa, 0x01, 0x02, 0x00",
+                ),
+                false,
+            ),
+            ("{0x0d}".into(), false),
+        ] {
+            let mut acpi = AcpiCall {
+                call_path: &call,
+                board_path: &board,
+                mock: Some((&response, &commands)),
+            };
+            let result = acpi.set_power(PowerMode::Office);
+            assert_eq!(result.is_ok(), allowed, "{result:?}");
+            let mut expected = vec![
+                format!(r"\_SB.GWMI.WSAA 0x0 b00fa0102{}", "0".repeat(56)),
+                r"\_SB.GWMI.WQAA 0x0".into(),
+            ];
+            if allowed {
+                expected.push(format!(r"\_SB.GWMI.WSAA 0x0 b00fb000302{}", "0".repeat(54)));
+            }
+            assert_eq!(commands.take(), expected);
+        }
+    }
+
+    #[test]
+    fn all_transport_frames_avoid_power_reads() {
+        let mut fake = Fake::default();
+        let d = TempDir::new();
+        let board = d.0.join("board");
+        fs::write(&board, SUPPORTED_BOARD).unwrap();
+        let commands = std::cell::RefCell::new(Vec::new());
+        let mut acpi = AcpiCall {
+            call_path: &d.0,
+            board_path: &board,
+            mock: Some((BIOS, &commands)),
+        };
+        for (mode, code) in [
+            (PowerMode::Performance, 0),
+            (PowerMode::Game, 1),
+            (PowerMode::Office, 2),
+        ] {
+            fake.set_power(mode).unwrap();
+            let mut expected = [0; 32];
+            expected[..5].copy_from_slice(&[0, 0xfb, 0, 3, code]);
+            assert_eq!(fake.writes().last(), Some(&expected));
+            acpi.set_power(mode).unwrap();
+        }
+        for (_, led) in crate::model::Keyboard::default().settings() {
+            acpi.set_led(led).unwrap();
+            fake.set_led(led).unwrap();
+        }
+        // The mock returns a BIOS reply even for the status query.
+        assert!(acpi.status().is_err());
+        assert!(
+            commands
+                .borrow()
+                .iter()
+                .all(|cmd| !cmd.contains("b00fa0003"))
+        );
+        assert!(
+            fake.writes()
+                .iter()
+                .all(|frame| frame[..4] != [0, 0xfa, 0, 3])
+        );
+    }
+
     #[test]
     fn status_checks_board_before_opening_transport_each_time() {
         let temp = TempDir::new();
@@ -152,6 +279,7 @@ mod tests {
         let mut acpi = AcpiCall {
             call_path: &call_path,
             board_path: &board_path,
+            mock: None,
         };
 
         assert!(acpi.status().unwrap_err().contains("cannot read"));
