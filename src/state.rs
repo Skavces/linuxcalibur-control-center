@@ -25,16 +25,16 @@ pub fn directory(fake_mode: bool, override_dir: Option<OsString>) -> Result<Path
         .and_then(|uids| uids.split_whitespace().nth(1))
         .ok_or("cannot determine effective UID from /proc/self/status")?;
     if uid == "0" {
-        return Ok(PathBuf::from("/var/lib/excalibur-tui"));
+        return Ok(PathBuf::from("/var/lib/linuxcalibur-control-center"));
     }
 
     if let Some(base) = env::var_os("XDG_STATE_HOME").filter(|dir| !dir.is_empty()) {
-        return Ok(PathBuf::from(base).join("excalibur-tui"));
+        return Ok(PathBuf::from(base).join("linuxcalibur-control-center"));
     }
     let home = env::var_os("HOME")
         .filter(|dir| !dir.is_empty())
         .ok_or("set HOME, XDG_STATE_HOME, or EXCALIBUR_STATE_DIR to locate LED state")?;
-    Ok(PathBuf::from(home).join(".local/state/excalibur-tui"))
+    Ok(PathBuf::from(home).join(".local/state/linuxcalibur-control-center"))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -217,7 +217,7 @@ pub(crate) mod tests {
             let base = env::temp_dir();
             loop {
                 let serial = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-                let path = base.join(format!("excalibur-tui-test-{}-{serial}", process::id()));
+                let path = base.join(format!("linuxcalibur-control-center-test-{}-{serial}", process::id()));
                 match fs::create_dir(&path) {
                     Ok(()) => return Self(path),
                     Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,

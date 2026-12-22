@@ -27,14 +27,14 @@ fn run(
                 output,
                 "\
 Usage:
-  excalibur-tui
-  excalibur-tui status
-  excalibur-tui led --zone all|kbd|bias|logo|<3-8> --color RRGGBB --level 0-2 --effect N
-  excalibur-tui mode ofis|oyun|performans
-  excalibur-tui apply
-  excalibur-tui preset list
-  excalibur-tui preset apply <number|name>
-  excalibur-tui help
+  linuxcalibur-control-center
+  linuxcalibur-control-center status
+  linuxcalibur-control-center led --zone all|kbd|bias|logo|<3-8> --color RRGGBB --level 0-2 --effect N
+  linuxcalibur-control-center mode ofis|oyun|performans
+  linuxcalibur-control-center apply
+  linuxcalibur-control-center preset list
+  linuxcalibur-control-center preset apply <number|name>
+  linuxcalibur-control-center help
 
 kbd selects all three keyboard zones. N is one of {}.
 EXCALIBUR_FAKE=1 uses the in-memory backend.
@@ -122,7 +122,7 @@ EXCALIBUR_STATE_DIR overrides the state directory and is required for the TUI, l
         }
         [command, ..] => {
             return Err(format!(
-                "invalid command or arguments for {command:?}, see 'excalibur-tui help'"
+                "invalid command or arguments for {command:?}, see 'linuxcalibur-control-center help'"
             ));
         }
     }
@@ -191,7 +191,7 @@ fn main() -> ExitCode {
     match cli() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let _ = writeln!(io::stderr().lock(), "excalibur-tui: {error}");
+            let _ = writeln!(io::stderr().lock(), "linuxcalibur-control-center: {error}");
             ExitCode::FAILURE
         }
     }
