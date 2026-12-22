@@ -21,7 +21,15 @@ sudo pacman -S acpi_call-dkms linux-headers dkms
 sudo modprobe acpi_call
 ```
 
-Henüz AUR paketi yoktur. Depo kökünden derleyin ve TUI’yi açmak için programı argümansız çalıştırın.
+Henüz AUR paketi yoktur. Arch Linux’ta depodaki `PKGBUILD` ile `v0.1.0` sürümünü paket olarak kurabilirsiniz; TUI ardından `sudo linuxcalibur-control-center` ile açılır.
+
+```sh
+git clone https://github.com/Skavces/linuxcalibur-control-center.git
+cd linuxcalibur-control-center/packaging
+makepkg -si
+```
+
+Paket kurmak istemiyorsanız depo kökünden derleyin ve TUI’yi açmak için programı argümansız çalıştırın.
 
 ```sh
 cargo build --release
@@ -54,6 +62,8 @@ LED ayarları `state`, son uygulanan güç modu `power`, özel tanımlar ise `pr
 ### Ayarları açılışta geri yükleme
 
 systemd servisi, çekirdek modülleri yüklendikten sonra kayıtlı LED ayarlarını ve güç modunu geri yükler. Arch Linux’ta `acpi_call-dkms` paketinin sağladığı yapılandırma, `acpi_call` modülünü açılışta yükler. Servis, varsayılan root kayıt dizininde `state` veya `power` dosyalarından en az biri varsa çalışır.
+
+Paketle kurduysanız program ve servis dosyası zaten yerindedir: `sudo linuxcalibur-control-center` ile ayarlarınızı uygulayın, sonra `sudo systemctl enable --now linuxcalibur-control-center.service` çalıştırın. Kaldırmak için servisi `disable --now` ile kapatıp `sudo pacman -R linuxcalibur-control-center` kullanın. Daha önce kaynaktan kurduysanız paketi kurmadan önce aşağıdaki kaldırma komutlarını çalıştırın.
 
 Kaynak koddan kurulum için depo kökünde şu komutları çalıştırın. Son komut, servis dosyasındaki `ExecStart` yolunu bu kurulum için `/usr/local/bin` olarak değiştirir.
 
@@ -136,7 +146,15 @@ sudo pacman -S acpi_call-dkms linux-headers dkms
 sudo modprobe acpi_call
 ```
 
-There is no AUR package yet. Build from the repository root and run the program without arguments to open the TUI.
+There is no AUR package yet. On Arch Linux, you can install release `v0.1.0` as a package using the `PKGBUILD` in this repository, then open the TUI with `sudo linuxcalibur-control-center`.
+
+```sh
+git clone https://github.com/Skavces/linuxcalibur-control-center.git
+cd linuxcalibur-control-center/packaging
+makepkg -si
+```
+
+If you prefer not to install a package, build from the repository root and run the program without arguments to open the TUI.
 
 ```sh
 cargo build --release
@@ -169,6 +187,8 @@ LED settings are stored in `state`, the last applied power mode in `power`, and 
 ### Restoring settings at boot
 
 The systemd service restores saved LED settings and power mode after kernel modules load. On Arch Linux, the configuration shipped by `acpi_call-dkms` loads the `acpi_call` module at boot. The service runs when either the `state` or the `power` file exists in the default root state directory.
+
+If you installed the package, the program and the unit are already in place: apply your settings with `sudo linuxcalibur-control-center`, then run `sudo systemctl enable --now linuxcalibur-control-center.service`. To remove it, `disable --now` the service and run `sudo pacman -R linuxcalibur-control-center`. If you previously installed from source, run the removal commands below before installing the package.
 
 To install from source, run these commands from the repository root. The last command rewrites the unit's `ExecStart` path to use `/usr/local/bin` for this installation.
 
