@@ -6,7 +6,7 @@
 
 Casper Excalibur G770 Control Center yerine Linux’ta kullanılabilen, Rust ile yazılmış bir terminal uygulaması. Klavye RGB aydınlatmasını ve güç modunu (Ofis, Oyun, Yüksek Performans) ayarlar. CPU ve GPU sıcaklıklarını, fan devirlerini (RPM), CPU yükü ve frekansını, RAM ve disk kullanımını salt okunur olarak gösterir. Manuel fan kontrolü yoktur. Terminal arayüzü (TUI) Türkçedir.
 
-**Donanım desteği** yalnızca `NLAK 001` anakartıyla sınırlıdır. Uygulama BIOS `CP221` ile test edilmiştir. Diğer anakartlarda ACPI erişimi reddedilir. Güç modu yazılmadan önce ürün yazılımının bildirdiği BIOS sürümünün en az `0x104` olduğu doğrulanır.
+**Donanım desteği** yalnızca `NLAK 001` anakartıyla sınırlıdır. Uygulama BIOS `CP221` ile ve yalnızca Arch Linux’ta test edilmiştir; diğer dağıtımlarda denenmemiştir. Diğer anakartlarda ACPI erişimi reddedilir. Güç modu yazılmadan önce ürün yazılımının bildirdiği BIOS sürümünün en az `0x104` olduğu doğrulanır.
 
 ### Gereksinimler ve kurulum
 
@@ -140,7 +140,7 @@ Bu proje gayriresmîdir ve Casper ile bağlantısı yoktur. ACPI üzerinden ür�
 
 A Rust terminal application that replaces the Casper Excalibur G770 Control Center on Linux. It controls keyboard RGB lighting and power modes (Office, Gaming, High Performance). It provides read-only monitoring of CPU and GPU temperatures, fan speeds (RPM), CPU load and frequency, and RAM and disk usage. There is no manual fan control. The terminal user interface (TUI) is in Turkish.
 
-**Hardware support** is limited to the `NLAK 001` board. The application was tested on BIOS `CP221`. ACPI access is refused on other boards. Before writing a power mode, the application verifies that the BIOS version reported by the firmware is at least `0x104`.
+**Hardware support** is limited to the `NLAK 001` board. The application was tested on BIOS `CP221` and on Arch Linux only; other distributions are untested. ACPI access is refused on other boards. Before writing a power mode, the application verifies that the BIOS version reported by the firmware is at least `0x104`.
 
 ### Requirements and setup
 
