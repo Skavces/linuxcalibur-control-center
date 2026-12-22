@@ -51,6 +51,42 @@ Donanıma erişen komutları `sudo ./target/release/linuxcalibur-control-center`
 
 LED ayarları `state`, son uygulanan güç modu `power`, özel tanımlar ise `presets` dosyasında tutulur. Varsayılan kayıt dizini root için `/var/lib/linuxcalibur-control-center`, diğer kullanıcılar için `$XDG_STATE_HOME/linuxcalibur-control-center` veya `~/.local/state/linuxcalibur-control-center` dizinidir. Boş olmayan `EXCALIBUR_STATE_DIR` bu konumu değiştirir.
 
+### Ayarları açılışta geri yükleme
+
+systemd servisi, çekirdek modülleri yüklendikten sonra kayıtlı LED ayarlarını ve güç modunu geri yükler. Arch Linux’ta `acpi_call-dkms` paketinin sağladığı yapılandırma, `acpi_call` modülünü açılışta yükler. Servis, varsayılan root kayıt dizininde `state` veya `power` dosyalarından en az biri varsa çalışır.
+
+Kaynak koddan kurulum için depo kökünde şu komutları çalıştırın. Son komut, servis dosyasındaki `ExecStart` yolunu bu kurulum için `/usr/local/bin` olarak değiştirir.
+
+```sh
+cargo build --release
+sudo install -Dm755 target/release/linuxcalibur-control-center /usr/local/bin/linuxcalibur-control-center
+sed 's|^ExecStart=/usr/bin/|ExecStart=/usr/local/bin/|' packaging/linuxcalibur-control-center.service \
+  | sudo tee /etc/systemd/system/linuxcalibur-control-center.service >/dev/null
+```
+
+Geri yüklemek istediğiniz LED ayarlarını ve güç modunu kaydetmek için önce `sudo /usr/local/bin/linuxcalibur-control-center` ile TUI’yi açın ve her birini en az bir kez uygulayın. Ardından aşağıdaki komutlarla servisi etkinleştirin ve hemen çalıştırın.
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now linuxcalibur-control-center.service
+```
+
+Servisin durumunu ve bu açılışa ait günlüklerini görmek için şu komutları kullanın. Tek seferlik servis, başarılı bir çalıştırmanın ardından `inactive (dead)` olarak görünebilir. Kayıtlı ayar yoksa servis atlanır ve yine `inactive (dead)` görünür.
+
+```sh
+systemctl status linuxcalibur-control-center.service
+sudo journalctl -b -u linuxcalibur-control-center.service
+```
+
+Servisi ve programı kaldırmak için şu komutları çalıştırın. Kayıtlı ayarlar `/var/lib/linuxcalibur-control-center` dizininde kalır; istemiyorsanız ayrıca silin.
+
+```sh
+sudo systemctl disable --now linuxcalibur-control-center.service
+sudo rm /etc/systemd/system/linuxcalibur-control-center.service
+sudo rm /usr/local/bin/linuxcalibur-control-center
+sudo systemctl daemon-reload
+```
+
 ### Donanım olmadan deneme
 
 `EXCALIBUR_FAKE=1` bellek içi arka ucu seçer. ACPI erişimi, root yetkisi veya çekirdek modülü gerekmez. Sıcaklık ve fan değerleri örnektir. Uygulama CPU yükü ve frekansı ile RAM ve disk kullanımını çalıştığı sistemden okur. TUI ve kayıt kullanan komutlar için boş olmayan `EXCALIBUR_STATE_DIR` gerekir. `status` ve yardım komutları kayıt dizini gerektirmez.
@@ -64,7 +100,7 @@ EXCALIBUR_FAKE=1 EXCALIBUR_STATE_DIR="$demo_state_dir" EXCALIBUR_ICONS=ascii \
 
 ### Bilinen sınırlamalar ve sorumluluk
 
-Radar grafiğindeki değerler temsili tahminlerdir. Oyun modunun etkisi ölçülmemiştir. Ayarları açılışta uygulayan bir servis henüz yoktur.
+Radar grafiğindeki değerler temsili tahminlerdir. Oyun modunun etkisi ölçülmemiştir. Klavye ayarı kayıtlıyken `bias` ve `logo` bölgelerine yapılan yazmalar kaydedilmez ve açılışta geri gelmez.
 
 Bu proje gayriresmîdir ve Casper ile bağlantısı yoktur. ACPI üzerinden ürün yazılımına yazar. Kullanımdan doğan risk size aittir.
 
@@ -130,6 +166,42 @@ For commands that access hardware, append the command to `sudo ./target/release/
 
 LED settings are stored in `state`, the last applied power mode in `power`, and custom presets in `presets`. The default state directory is `/var/lib/linuxcalibur-control-center` for root and `$XDG_STATE_HOME/linuxcalibur-control-center` or `~/.local/state/linuxcalibur-control-center` for other users. A non-empty `EXCALIBUR_STATE_DIR` overrides this location.
 
+### Restoring settings at boot
+
+The systemd service restores saved LED settings and power mode after kernel modules load. On Arch Linux, the configuration shipped by `acpi_call-dkms` loads the `acpi_call` module at boot. The service runs when either the `state` or the `power` file exists in the default root state directory.
+
+To install from source, run these commands from the repository root. The last command rewrites the unit's `ExecStart` path to use `/usr/local/bin` for this installation.
+
+```sh
+cargo build --release
+sudo install -Dm755 target/release/linuxcalibur-control-center /usr/local/bin/linuxcalibur-control-center
+sed 's|^ExecStart=/usr/bin/|ExecStart=/usr/local/bin/|' packaging/linuxcalibur-control-center.service \
+  | sudo tee /etc/systemd/system/linuxcalibur-control-center.service >/dev/null
+```
+
+To save the LED settings and power mode you want restored, first open the TUI with `sudo /usr/local/bin/linuxcalibur-control-center` and apply each at least once. Then enable the service and run it immediately.
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now linuxcalibur-control-center.service
+```
+
+Use these commands to check the service status and logs for the current boot. The oneshot service may show `inactive (dead)` after a successful run. With no saved settings the service is skipped and also shows `inactive (dead)`.
+
+```sh
+systemctl status linuxcalibur-control-center.service
+sudo journalctl -b -u linuxcalibur-control-center.service
+```
+
+To remove the service and the program, run these commands. Saved settings stay in `/var/lib/linuxcalibur-control-center`; delete that directory too if you do not want them.
+
+```sh
+sudo systemctl disable --now linuxcalibur-control-center.service
+sudo rm /etc/systemd/system/linuxcalibur-control-center.service
+sudo rm /usr/local/bin/linuxcalibur-control-center
+sudo systemctl daemon-reload
+```
+
 ### Trying it without hardware
 
 `EXCALIBUR_FAKE=1` selects the in-memory backend. It needs no ACPI access, root privileges, or kernel module. Temperatures and fan speeds are simulated. The application reads CPU load and frequency and RAM and disk usage from the host system. The TUI and commands that use saved state require a non-empty `EXCALIBUR_STATE_DIR`. `status` and the help commands work without a state directory.
@@ -143,7 +215,7 @@ EXCALIBUR_FAKE=1 EXCALIBUR_STATE_DIR="$demo_state_dir" EXCALIBUR_ICONS=ascii \
 
 ### Known limitations and disclaimer
 
-The radar chart values are illustrative estimates. The effect of Gaming mode has not been measured. There is no service to apply settings at boot yet.
+The radar chart values are illustrative estimates. The effect of Gaming mode has not been measured. While a keyboard setting is saved, writes to the `bias` and `logo` zones are not saved and are not restored at boot.
 
 This project is unofficial and has no affiliation with Casper. It writes to firmware through ACPI. Use it at your own risk.
 

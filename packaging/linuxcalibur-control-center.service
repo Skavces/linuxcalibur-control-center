@@ -1,0 +1,17 @@
+[Unit]
+Description=Restore saved Linuxcalibur LED settings and power mode
+After=systemd-modules-load.service
+ConditionPathExists=|/var/lib/linuxcalibur-control-center/state
+ConditionPathExists=|/var/lib/linuxcalibur-control-center/power
+
+[Service]
+Type=oneshot
+TimeoutStartSec=30
+ExecStart=/usr/bin/linuxcalibur-control-center apply
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateNetwork=yes
+
+[Install]
+WantedBy=multi-user.target
