@@ -10,7 +10,7 @@ depends=('acpi_call' 'gcc-libs' 'glibc' 'sudo')
 makedepends=('cargo')
 optdepends=('ttf-nerd-fonts-symbols: Nerd Font icons, the default (or set EXCALIBUR_ICONS=ascii)')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('7ac1258453fa7a437c87c84662172fbe81d2acb3cdef3c5d7caf5fa046928d18')
+sha256sums=('3a27595d03c306594bb76768bb8d0cce730b170ba0275e1ca1a5d424d1d296fe')
 
 prepare() {
   cd "$pkgname-$pkgver"
