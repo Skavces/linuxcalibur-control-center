@@ -2,6 +2,10 @@
 
 [Türkçe](#türkçe) · [English](#english)
 
+![Sistem Modu sayfası / System Mode page](screenshots/sistem-modu.png)
+
+![LED Kontrol sayfası / LED Control page](screenshots/led-kontrol.png)
+
 ## Türkçe
 
 Casper Excalibur G770 Control Center yerine Linux’ta kullanılabilen, Rust ile yazılmış bir terminal uygulaması. Klavye RGB aydınlatmasını ve güç modunu (Ofis, Oyun, Yüksek Performans) ayarlar. CPU ve GPU sıcaklıklarını, fan devirlerini (RPM), CPU yükü ve frekansını, RAM ve disk kullanımını salt okunur olarak gösterir. Manuel fan kontrolü yoktur. Terminal arayüzü (TUI) Türkçedir.
