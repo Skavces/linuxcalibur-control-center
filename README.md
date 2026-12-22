@@ -10,7 +10,7 @@ Casper Excalibur G770 Control Center yerine Linux’ta kullanılabilen, Rust ile
 
 ### Gereksinimler ve kurulum
 
-- Derleme için Linux, Rust 1.89 veya üzeri ve Cargo gerekir.
+- Kaynaktan derlemek için Linux, Rust 1.89 veya üzeri ve Cargo gerekir.
 - Gerçek donanıma erişmek için root yetkisi ve yüklü `acpi_call` çekirdek modülü gerekir.
 - TUI için en az 100 sütun × 30 satırlık bir terminal gerekir. Varsayılan simgeler Nerd Font kullanır. Nerd Font olmadan `EXCALIBUR_ICONS=ascii` veya `EXCALIBUR_ICONS=unicode` ayarlanabilir.
 
@@ -21,7 +21,16 @@ sudo pacman -S acpi_call-dkms linux-headers dkms
 sudo modprobe acpi_call
 ```
 
-Henüz AUR paketi yoktur. Arch Linux’ta depodaki `PKGBUILD` ile `v0.1.0` sürümünü paket olarak kurabilirsiniz; TUI ardından `sudo linuxcalibur-control-center` ile açılır.
+Arch Linux’ta derleme yapmadan kurmak için hazır paketi kullanmanız önerilir.
+
+```sh
+curl -LO https://github.com/Skavces/linuxcalibur-control-center/releases/download/v0.1.1/linuxcalibur-control-center-0.1.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./linuxcalibur-control-center-0.1.1-1-x86_64.pkg.tar.zst
+```
+
+Paket, uygulama menüsüne **Linuxcalibur Control Center** öğesini ekler. Bu öğe bir terminal açar ve `sudo` parolanızı ister. TUI’yi `sudo linuxcalibur-control-center` ile de açabilirsiniz.
+
+Henüz AUR paketi yoktur. Alternatif olarak depodaki `PKGBUILD` ile `v0.1.1` paketini derleyip kurabilirsiniz.
 
 ```sh
 git clone https://github.com/Skavces/linuxcalibur-control-center.git
@@ -48,7 +57,7 @@ sudo ./target/release/linuxcalibur-control-center
 
 ### Komut satırı ve kayıtlar
 
-Donanıma erişen komutları `sudo ./target/release/linuxcalibur-control-center` sonuna ekleyin.
+Donanıma erişen komutları `sudo linuxcalibur-control-center` sonuna ekleyin. Programı depoda derlediyseniz `./target/release/linuxcalibur-control-center` yolunu kullanın.
 
 - `status` — CPU ve GPU sıcaklıklarını ve fan devirlerini gösterir.
 - `led --zone kbd --color FF0000 --level 2 --effect 1` — üç klavye bölgesini statik kırmızıya ayarlar. `--zone` için `kbd`, `all`, `bias`, `logo` veya `3`–`8` kabul edilir. Renk altı onaltılık haneden oluşur. Parlaklık düzeyi `0`–`2`, efekt kodu `0` (kapalı), `1` (statik), `3` (nefes), `6` (renkli döngü) veya `7` (dinamik ışık) olabilir.
@@ -135,7 +144,7 @@ A Rust terminal application that replaces the Casper Excalibur G770 Control Cent
 
 ### Requirements and setup
 
-- Building requires Linux, Rust 1.89 or later, and Cargo.
+- Building from source requires Linux, Rust 1.89 or later, and Cargo.
 - Hardware access requires root privileges and the loaded `acpi_call` kernel module.
 - The TUI requires a terminal of at least 100 columns × 30 rows. The default icons use a Nerd Font. Set `EXCALIBUR_ICONS=ascii` or `EXCALIBUR_ICONS=unicode` to use other icons without a Nerd Font.
 
@@ -146,7 +155,16 @@ sudo pacman -S acpi_call-dkms linux-headers dkms
 sudo modprobe acpi_call
 ```
 
-There is no AUR package yet. On Arch Linux, you can install release `v0.1.0` as a package using the `PKGBUILD` in this repository, then open the TUI with `sudo linuxcalibur-control-center`.
+On Arch Linux, the prebuilt package is the recommended way to install without compiling.
+
+```sh
+curl -LO https://github.com/Skavces/linuxcalibur-control-center/releases/download/v0.1.1/linuxcalibur-control-center-0.1.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./linuxcalibur-control-center-0.1.1-1-x86_64.pkg.tar.zst
+```
+
+The package adds **Linuxcalibur Control Center** to the application menu. It opens a terminal and prompts for your `sudo` password. You can also run the TUI with `sudo linuxcalibur-control-center`.
+
+There is no AUR package yet. You can also build and install the `v0.1.1` package using the `PKGBUILD` in this repository.
 
 ```sh
 git clone https://github.com/Skavces/linuxcalibur-control-center.git
@@ -173,7 +191,7 @@ sudo ./target/release/linuxcalibur-control-center
 
 ### Command line and saved state
 
-For commands that access hardware, append the command to `sudo ./target/release/linuxcalibur-control-center`.
+For commands that access hardware, append the command to `sudo linuxcalibur-control-center`. If you built the program in the repository, use `./target/release/linuxcalibur-control-center` as the executable path.
 
 - `status` — shows CPU and GPU temperatures and fan speeds.
 - `led --zone kbd --color FF0000 --level 2 --effect 1` — sets all three keyboard zones to static red. `--zone` accepts `kbd`, `all`, `bias`, `logo`, or `3`–`8`. Use six hexadecimal digits for the color. Brightness levels are `0`–`2` and effect codes are `0` (off), `1` (static), `3` (breathing), `6` (color cycle), and `7` (dynamic light).

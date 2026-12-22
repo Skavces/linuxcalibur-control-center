@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Linuxcalibur Control Center
+Comment=Keyboard RGB, power mode and temperatures for Casper Excalibur
+Exec=sudo linuxcalibur-control-center
+Terminal=true
+Icon=input-keyboard
+Categories=System;
+Keywords=rgb;led;keyboard;fan;casper;
