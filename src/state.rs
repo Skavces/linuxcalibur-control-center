@@ -217,7 +217,10 @@ pub(crate) mod tests {
             let base = env::temp_dir();
             loop {
                 let serial = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-                let path = base.join(format!("linuxcalibur-control-center-test-{}-{serial}", process::id()));
+                let path = base.join(format!(
+                    "linuxcalibur-control-center-test-{}-{serial}",
+                    process::id()
+                ));
                 match fs::create_dir(&path) {
                     Ok(()) => return Self(path),
                     Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
